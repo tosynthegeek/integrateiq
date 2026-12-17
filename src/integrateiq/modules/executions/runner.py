@@ -2,8 +2,6 @@
 
 import asyncio
 from dataclasses import replace
-from hashlib import sha256
-from typing import Any
 
 import structlog
 from pydantic import ValidationError
@@ -12,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from integrateiq.connectors import http, rest
 from integrateiq.core.config import Settings
-from integrateiq.infrastructure.payloads import read_input
 from integrateiq.modules.connections.service import (
     MissingConnection,
     enabled_http_revision,
@@ -21,6 +18,7 @@ from integrateiq.modules.executions import orders, progress, service
 from integrateiq.modules.executions.models import StepExecution, TriggerEvent
 from integrateiq.modules.executions.progress import StepResult
 from integrateiq.modules.executions.service import Claim, Outcome, Result
+from integrateiq.modules.executions.snapshot import load_event
 from integrateiq.modules.mapping import MappingError
 from integrateiq.modules.triggers.inputs import decode
 from integrateiq.modules.workflows.models import WorkflowVersion
@@ -38,25 +36,16 @@ from integrateiq.modules.workflows.schemas import (
 log = structlog.get_logger()
 
 
-async def _event(receipt: TriggerEvent, settings: Settings) -> dict[str, Any]:
-    data = receipt.input_bytes
-    if data is None:
-        if receipt.object_id is None:
-            raise ValueError("Missing input")
-        data = await asyncio.to_thread(
-            read_input,
-            settings.local_storage_path,
-            receipt.organization_id,
-            receipt.object_id,
-            receipt.input_size,
-            receipt.input_hash,
-        )
-    elif len(data) != receipt.input_size or sha256(data).digest() != receipt.input_hash:
-        raise ValueError("Corrupt input")
-    return decode(data)
-
-
 async def execute(
+    sessions: async_sessionmaker[AsyncSession], settings: Settings, claim: Claim
+) -> Result:
+    try:
+        return await _execute(sessions, settings, claim)
+    except progress.CancellationRequested:
+        return Result(Outcome.CANCELLED)
+
+
+async def _execute(
     sessions: async_sessionmaker[AsyncSession], settings: Settings, claim: Claim
 ) -> Result:
     msg = claim.message
@@ -82,7 +71,7 @@ async def execute(
 
     try:
         definition = Definition.model_validate(version.definition)
-        event = await _event(receipt, settings)
+        event = await load_event(receipt, settings)
     except OSError, ValueError, RecursionError:
         return Result(Outcome.FAILED, error_code="invalid_snapshot")
     if [row.step_id for row in done] != [s.id for s in definition.steps[: len(done)]]:

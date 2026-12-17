@@ -15,6 +15,8 @@ export type Run = {
   id: string;
   workflow_id: string;
   workflow_version: number;
+  cancel_requested: boolean;
+  replay_of: string | null;
   status: string;
   created_at: string;
   retry_count: number;
@@ -32,6 +34,7 @@ type Attempt = {
   finished_at: string | null;
 };
 export type Timeline = Run & {
+  partially_failed: boolean;
   trigger: string;
   correlation_id: string;
   steps: { step_id: string; status: string; error_code: string | null; attempts: Attempt[] }[];

@@ -1,27 +1,41 @@
-"""Read-only execution history. Never select trigger bodies or step outputs."""
+"""Redacted execution history and authorized recovery actions."""
 
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select, tuple_
 from sqlalchemy.orm import defer
 
+from integrateiq.connectors.http import TargetDenied
+from integrateiq.modules.connections.service import MissingConnection
+from integrateiq.modules.executions import recovery
 from integrateiq.modules.executions.models import (
     Execution,
     StepAttempt,
     StepExecution,
     TriggerEvent,
 )
-from integrateiq.modules.identity.auth import Session, tenant_access
+from integrateiq.modules.identity.auth import CurrentUser, Session, tenant_access
 from integrateiq.modules.identity.permissions import Permission
 
 router = APIRouter(prefix="/api/v1/executions", tags=["executions"])
 Tenant = Annotated[UUID, Depends(tenant_access(Permission.VIEW_OPERATIONS))]
+CancelTenant = Annotated[
+    UUID, Depends(tenant_access(Permission.CANCEL_EXECUTION, write=True))
+]
+PreviewTenant = Annotated[UUID, Depends(tenant_access(Permission.REQUEST_RECOVERY))]
+RecoveryTenant = Annotated[UUID, Depends(tenant_access(Permission.RECOVER, write=True))]
 type Status = Literal[
-    "pending", "running", "retry_wait", "failed", "succeeded", "outcome_unknown"
+    "cancelled",
+    "pending",
+    "running",
+    "retry_wait",
+    "failed",
+    "succeeded",
+    "outcome_unknown",
 ]
 
 
@@ -32,6 +46,9 @@ class Summary(BaseModel):
     workflow_version: int
     status: Status
     created_at: datetime
+    generation: int
+    cancel_requested: bool
+    replay_of: UUID | None
     retry_count: int
     next_attempt_at: datetime | None
     failure_code: str | None
@@ -59,6 +76,7 @@ class Step(BaseModel):
 
 
 class Timeline(Summary):
+    partially_failed: bool
     correlation_id: UUID
     trigger: str
     steps: list[Step]
@@ -134,4 +152,99 @@ async def timeline(execution_id: UUID, tenant: Tenant, session: Session) -> Time
         correlation_id=correlation_id,
         trigger=trigger,
         steps=steps,
+        partially_failed=run.status == "failed"
+        and any(
+            attempt.kind in ("write", "verify", "reuse")
+            and attempt.status == "succeeded"
+            for step in steps
+            for attempt in step.attempts
+        ),
     )
+
+
+async def _source(
+    session: Session, tenant: UUID, execution_id: UUID, *, lock: bool
+) -> Execution:
+    run = await session.get(Execution, (tenant, execution_id), with_for_update=lock)
+    if run is None:
+        raise HTTPException(404, "Execution not found")
+    return run
+
+
+@router.post("/{execution_id}/cancel", status_code=202)
+async def cancel(
+    execution_id: UUID,
+    tenant: CancelTenant,
+    user: CurrentUser,
+    session: Session,
+    request: Request,
+) -> Summary:
+    run = await _source(session, tenant, execution_id, lock=True)
+    try:
+        await recovery.cancel(session, run, user.id, request.state.correlation_id)
+    except recovery.Conflict:
+        raise HTTPException(409, "Execution is already terminal") from None
+    await session.commit()
+    return Summary.model_validate(run)
+
+
+@router.get("/{execution_id}/replay-preview")
+async def preview(
+    execution_id: UUID,
+    tenant: PreviewTenant,
+    session: Session,
+    request: Request,
+    mode: recovery.Mode,
+    target_version: Annotated[int, Query(ge=1, le=2147483647)],
+) -> recovery.Review:
+    source = await _source(session, tenant, execution_id, lock=False)
+    try:
+        return await recovery.review(
+            session,
+            source,
+            request.app.state.settings,
+            mode,
+            target_version,
+            lock=False,
+        )
+    except (
+        recovery.Conflict,
+        MissingConnection,
+        TargetDenied,
+        ValueError,
+        OSError,
+        RecursionError,
+    ):
+        raise HTTPException(409, "Recovery preconditions not met") from None
+
+
+@router.post("/{execution_id}/replay", status_code=202)
+async def replay(
+    execution_id: UUID,
+    tenant: RecoveryTenant,
+    user: CurrentUser,
+    session: Session,
+    request: Request,
+    body: recovery.Command,
+) -> Summary:
+    source = await _source(session, tenant, execution_id, lock=True)
+    try:
+        run = await recovery.authorize(
+            session,
+            source,
+            request.app.state.settings,
+            body,
+            user.id,
+            request.state.correlation_id,
+        )
+    except (
+        recovery.Conflict,
+        MissingConnection,
+        TargetDenied,
+        ValueError,
+        OSError,
+        RecursionError,
+    ):
+        raise HTTPException(409, "Recovery preconditions not met") from None
+    await session.commit()
+    return Summary.model_validate(run)

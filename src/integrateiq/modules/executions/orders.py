@@ -25,6 +25,14 @@ from integrateiq.modules.workflows.orders import prepare_order, verify_lookup
 from integrateiq.modules.workflows.schemas import WorkflowStep
 
 
+def destination_id(config: http.HttpConfig) -> UUID:
+    # Aliases and new connection revisions for one service share the ledger.
+    origin = config.base_url
+    if origin in http.SOAP_SIMULATORS:
+        origin = "local:erp-soap"
+    return uuid5(NAMESPACE_URL, origin + "/orders")
+
+
 @dataclass
 class Destination:
     client: Orders
@@ -97,12 +105,8 @@ async def execute(
             async def bind(session: AsyncSession) -> tuple[Intent, writes.Destination]:
                 client = await connect(session)
                 destination = Destination(client, body)
-                # Aliases and new connection revisions for one service share the ledger.
-                origin = client.config.base_url
-                if origin in http.SOAP_SIMULATORS:
-                    origin = "local:erp-soap"
                 intent = Intent(
-                    uuid5(NAMESPACE_URL, origin + "/orders"),
+                    destination_id(client.config),
                     xml.CREATE,
                     order.PurchaseOrderID,
                     order.canonical(),

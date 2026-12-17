@@ -1,6 +1,8 @@
+import asyncio
 import json
 import os
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -17,6 +19,7 @@ from workflow_helpers import (
     setup_orders,
 )
 
+from integrateiq.connectors.soap import OrderReceipt, Orders
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure.local_broker import LocalBroker
 from integrateiq.workers.__main__ import poll
@@ -200,3 +203,141 @@ async def test_create_and_explicit_lookup(
     run = await submit(client, url, {"order_id": uuid4().hex})
     await tick(sessions, app_settings)
     assert (await client.get(run)).json()["failure_code"] == "order_not_found"
+
+
+def add_lookup(draft: dict[str, Any]) -> None:
+    steps = draft["definition"]["steps"]
+    create = steps[1]
+    steps.append(
+        {
+            **create,
+            "id": "find_order",
+            "operation": {**create["operation"], "action": "GetPurchaseOrder"},
+            "mapping": {
+                "fields": {
+                    "PurchaseOrderID": {"from": "event.order_id", "required": True}
+                }
+            },
+        }
+    )
+
+
+@live
+@pytest.mark.parametrize("drop", [False, True])
+async def test_cancel_in_flight_preserves_partner_evidence(
+    client: AsyncClient, sessions: Sessions, app_settings: Settings, drop: bool
+) -> None:
+    url, draft = await setup_orders(client, app_settings)
+    add_lookup(draft)
+    await publish(client, url, draft)
+    order_id = ("DROP-" if drop else "PO-") + uuid4().hex
+    run = await submit(client, url, {**preview()["event"], "order_id": order_id})
+    await tick(sessions, app_settings)
+    received = asyncio.Event()
+    release = asyncio.Event()
+    original = Orders.call
+
+    async def hold_result(orders: Orders, *args: Any) -> OrderReceipt:
+        try:
+            return await original(orders, *args)
+        finally:
+            received.set()
+            await release.wait()
+
+    async with asyncio.timeout(15), asyncio.TaskGroup() as group:
+        with patch.object(Orders, "call", hold_result):
+            group.create_task(tick(sessions, app_settings))
+            await received.wait()
+            assert await stats(order_id) == {"creates": 1, "orders": 1, "lookups": 0}
+            cancelled = await client.post(run + "/cancel", headers=headers("sam"))
+            assert (
+                cancelled.status_code == 202 and cancelled.json()["status"] == "running"
+            )
+            release.set()
+    await tick(sessions, app_settings)
+    history = (await client.get(run)).json()
+    assert history["status"] == ("outcome_unknown" if drop else "cancelled")
+    assert len(history["steps"]) == 2 and history["cancel_requested"]
+    assert history["steps"][1]["status"] == ("outcome_unknown" if drop else "succeeded")
+    if drop:
+        command = {
+            "mode": "replay",
+            "target_version": 1,
+            "expected_generation": 2,
+            "approved_writes": ["create_purchase_order"],
+            "request_id": str(uuid4()),
+        }
+        assert (await client.post(run + "/replay", json=command)).status_code == 409
+    assert await stats(order_id) == {"creates": 1, "orders": 1, "lookups": 0}
+
+
+@live
+async def test_resume_only_failed_lookup_and_replay_reuses_confirmed_order(
+    client: AsyncClient, sessions: Sessions, app_settings: Settings
+) -> None:
+    url, draft = await setup_orders(client, app_settings)
+    add_lookup(draft)
+    await publish(client, url, draft)
+    order_id = "PO-" + uuid4().hex
+    run = await submit(client, url, {**preview()["event"], "order_id": order_id})
+    await tick(sessions, app_settings, 2)
+    connection = CONNECTIONS + "/" + draft["definition"]["steps"][1]["connection_id"]
+    assert (
+        await client.patch(connection, json={**FIRST, "enabled": False})
+    ).status_code == 200
+    await tick(sessions, app_settings)
+    history = (await client.get(run)).json()
+    assert (
+        history["partially_failed"]
+        and history["failure_code"] == "connection_unavailable"
+    )
+    params = {"mode": "resume", "target_version": 1}
+    body = {
+        **params,
+        "expected_generation": history["generation"],
+        "approved_writes": [],
+    }
+    assert (await client.post(run + "/replay", json=body)).status_code == 409
+    assert (
+        await client.patch(connection, json={"expected_revision": 2, "enabled": True})
+    ).status_code == 200
+    plan = (await client.get(run + "/replay-preview", params=params)).json()
+    assert plan["start_step"] == "find_order" and plan["writes"] == []
+    assert (await client.post(run + "/replay", json=body)).status_code == 202
+    await tick(sessions, app_settings)
+    resumed = (await client.get(run)).json()
+    assert resumed["status"] == "succeeded" and not resumed["partially_failed"]
+    assert resumed["steps"][:2] == history["steps"][:2]
+    params["mode"] = "replay"
+    plan = (await client.get(run + "/replay-preview", params=params)).json()
+    assert plan["writes"][0]["action"] == "CreatePurchaseOrder"
+    command = {
+        **params,
+        "request_id": str(uuid4()),
+        "expected_generation": plan["expected_generation"],
+        "approved_writes": [],
+    }
+    assert (await client.post(run + "/replay", json=command)).status_code == 409
+    command["approved_writes"] = ["create_purchase_order"]
+    new = await client.post(run + "/replay", json=command)
+    assert new.status_code == 202, new.text
+    await tick(sessions, app_settings, 3)
+    replayed = (await client.get("/api/v1/executions/" + new.json()["id"])).json()
+    assert replayed["status"] == "succeeded"
+    assert replayed["steps"][1]["attempts"][0]["kind"] == "reuse"
+    assert await stats(order_id) == {"creates": 1, "orders": 1, "lookups": 2}
+
+    # A changed connection origin would bypass the original business key.
+    app_settings.soap_allowed_origins.append("https://erp.example")
+    changed = await client.patch(
+        connection, json={"expected_revision": 3, "base_url": "https://erp.example"}
+    )
+    assert changed.status_code == 200
+    draft["definition"]["steps"][1]["connection_revision"] = 4
+    draft.update(FIRST)
+    await save(client, url, draft)
+    assert (
+        await client.post(url + "/publish", json={"expected_revision": 2})
+    ).status_code == 200
+    command.update(target_version=2, request_id=str(uuid4()))
+    assert (await client.post(run + "/replay", json=command)).status_code == 409

@@ -3,6 +3,7 @@ from enum import StrEnum
 
 class Permission(StrEnum):
     VIEW_OPERATIONS = "operations:read"
+    CANCEL_EXECUTION = "executions:cancel"
     RUN_WORKFLOW = "workflows:run"
     DIAGNOSE = "incidents:diagnose"
     REQUEST_RECOVERY = "recovery:request"
@@ -18,6 +19,7 @@ class Permission(StrEnum):
 _VIEWER = frozenset({Permission.VIEW_OPERATIONS})
 _OPERATOR = _VIEWER | {
     Permission.RUN_WORKFLOW,
+    Permission.CANCEL_EXECUTION,
     Permission.DIAGNOSE,
     Permission.REQUEST_RECOVERY,
 }

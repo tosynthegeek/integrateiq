@@ -358,3 +358,16 @@ async def test_effect_confirmation_and_next_dispatch_rollback_together(
         await process(sessions, partner)
     assert len(partner.records) == 1 and len(partner.lookups) == 1
     assert (await load(sessions, msg.execution_id)).status == "succeeded"
+
+
+async def test_cancel_closes_proven_unsent_reservation(
+    client: AsyncClient, sessions: Sessions, partner: FakeDestination
+) -> None:
+    message = await submit(client, sessions)
+    with patch.object(partner, "send", side_effect=writes.NotSent):
+        await process(sessions, partner)
+    result = await client.post(f"/api/v1/executions/{message.execution_id}/cancel")
+    assert result.status_code == 202 and result.json()["status"] == "cancelled"
+    async with sessions() as db:
+        assert await db.scalar(select(BusinessEffect.status)) == "rejected"
+    assert not partner.records

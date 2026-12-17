@@ -10,6 +10,7 @@ pending work to the local PostgreSQL queue or Azure Service Bus, verifies
 payments and creates ERP purchase orders. It reconciles uncertain writes by
 looking up the original order. The [React dashboard](#run-the-execution-dashboard)
 submits manual payment checks and shows execution and attempt history.
+The API supports audited cancellation, same-version resume and linked replay.
 Production identity integration is planned for a later phase.
 
 ## Run with Docker Compose
@@ -663,6 +664,68 @@ Run the focused tests with the local Compose PostgreSQL service running.
 ```sh
 uv run --locked pytest tests/integration/test_effects.py
 ```
+
+### Cancel, resume or replay an execution
+
+Apply migration `0010` before starting the updated API and workers. It uses
+PostgreSQL 15 or later to keep exactly one original run per trigger receipt
+and deduplicate linked replay requests. Downgrading is blocked once the
+database has cancellation or linked replay history.
+
+Use your organization's bearer token and `X-Organization-ID` as above. The
+dashboard shows cancellation, partial failure and replay links. Submit
+recovery commands through the API. These paths start at
+`/api/v1/executions/{execution_id}`.
+
+| Request | Access | Result |
+| --- | --- | --- |
+| `POST /cancel` with no body | Operator or admin | Returns 202 with the current run. Repeating a cancellation is safe. |
+| `GET /replay-preview?mode=resume&target_version=1` | Operator or admin | Shows the first step to run, expected generation and possible writes with their connection pins. Use `mode=replay` to review a full restart. |
+| `POST /replay` | Admin with `recovery:execute` | Rechecks the review, records the decision and queues the work in one transaction. Returns 202 with the execution summary. |
+
+**Cancellation** stops pending and delayed work immediately. A running worker
+checks for cancellation while saving each attempt intent. An operation whose
+intent has already committed can complete. The worker records its evidence
+and stops before the next step. Cancellation cannot reverse a write. If an
+unconfirmed write remains, the run retains `outcome_unknown` and its operation
+key. A cancelled, proven-unsent retry closes its reservation to further sends.
+
+**Resume** uses the failed execution's ID and pinned version. It keeps successful
+and skipped steps, attempt counts and the original deadline. Use this after
+a recoverable failure such as a pending payment or disabled connection.
+Restore access first. Submit the version and generation from a fresh preview.
+List every possible remaining write by step ID in preview order, including
+conditional writes. For example, a payment-only retry could use this body.
+
+```json
+{"mode":"resume","target_version":1,"expected_generation":1,"approved_writes":[]}
+```
+
+**Replay** starts a linked execution from the first step on the same or a
+newer published version of the same workflow. It uses the original input,
+rechecks the trigger and source schemas and reruns reads. It carries no
+step outputs across versions. The business ledger reuses matching confirmed
+orders and rejects conflicting content. A replay cannot redirect a confirmed
+order to a new ERP destination. Review every possible write before approving
+a restart. Supply a fresh request UUID and reuse it for retries of that request.
+
+```json
+{
+  "mode": "replay",
+  "target_version": 2,
+  "expected_generation": 3,
+  "approved_writes": ["create_purchase_order"],
+  "request_id": "5367bc57-4321-4766-aa23-f09698d0fe72"
+}
+```
+
+A 409 means the run or request is ineligible. Refresh the timeline and
+review the current version, generation, live connections and write list.
+Active or unresolved runs sharing the input receipt block new recovery.
+A source with a linked replay cannot also resume. Unknown outcomes require
+separate verification or resolution. The API provides no force override.
+A failed run with a previously confirmed write has `partially_failed: true`
+in its timeline. Original trigger retries always return the original run.
 
 ## Verify changes
 

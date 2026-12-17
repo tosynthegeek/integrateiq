@@ -17,6 +17,10 @@ export function TimelinePanel({ data, name }: { data: Timeline; name: string }) 
           {label(data.trigger)} · {timestamp(data.created_at)} · {data.retry_count}{" "}
           {data.retry_count === 1 ? "retry" : "retries"}
         </p>
+        {data.cancel_requested && active(data.status) && <p>Cancellation requested</p>}
+        {data.partially_failed && (
+          <p className="failure">Partially failed. Earlier writes are still in effect.</p>
+        )}
         {data.failure_code && <p className="failure">{label(data.failure_code)}</p>}
         {data.next_attempt_at && <p>Next attempt at {timestamp(data.next_attempt_at)}</p>}
       </div>
@@ -75,6 +79,14 @@ export function TimelinePanel({ data, name }: { data: Timeline; name: string }) 
         <dd>
           <code>{data.id}</code>
         </dd>
+        {data.replay_of && (
+          <>
+            <dt>Replay of</dt>
+            <dd>
+              <code>{data.replay_of}</code>
+            </dd>
+          </>
+        )}
         <dt>Correlation ID</dt>
         <dd>
           <code>{data.correlation_id}</code>

@@ -185,7 +185,7 @@ async def validate_http_revisions(
     settings: Settings,
     *,
     lock: bool,
-) -> None:
+) -> dict[tuple[UUID, int], HttpConfig]:
     """Check all pins in one tenant-scoped query without contacting partners."""
     query = (
         select(ConnectionVersion)
@@ -203,11 +203,14 @@ async def validate_http_revisions(
     versions = (await session.scalars(query)).all()
     if len(versions) != len(references):
         raise MissingConnection
+    configs = {}
     for version in versions:
         target = HttpConfig.model_validate(version.config)
         if (version.connection_id, version.revision, target.protocol) not in references:
             raise MissingConnection
         validate_target(target, organization_id, settings)
+        configs[version.connection_id, version.revision] = target
+    return configs
 
 
 async def enabled_http_revision(

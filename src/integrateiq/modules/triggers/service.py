@@ -56,6 +56,7 @@ async def _original(
         select(Execution, TriggerEvent.input_hash, TriggerEvent.event_type)
         .join(TriggerEvent)
         .where(
+            Execution.replay_of.is_(None),
             TriggerEvent.organization_id == request.tenant,
             TriggerEvent.kind == request.kind,
             TriggerEvent.trigger_id == (request.endpoint_id or request.workflow_id),

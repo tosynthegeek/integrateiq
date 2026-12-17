@@ -26,6 +26,7 @@ class OwnershipLost(Exception):
 
 
 class Outcome(StrEnum):
+    CANCELLED = "cancelled"
     CONTINUE = "continue"
     VERIFY = "verify"
     SUCCEEDED = "succeeded"
@@ -66,7 +67,7 @@ def dispatch(session: AsyncSession, run: Execution, due_at: datetime) -> None:
     )
 
 
-async def _clock(session: AsyncSession) -> datetime:
+async def database_time(session: AsyncSession) -> datetime:
     # Transaction time can predate a wait on the execution row.
     return (await session.execute(select(func.clock_timestamp()))).scalar_one()
 
@@ -100,7 +101,7 @@ async def claim(session: AsyncSession, message: Message, owner: UUID) -> Claim |
     if organization_status != "active":
         _stop(run, "organization_disabled")
         return None
-    now = await _clock(session)
+    now = await database_time(session)
     if run.next_attempt_at and run.next_attempt_at > now:
         return None
     deadline = run.deadline_at or now + RUN_BUDGET
@@ -134,7 +135,7 @@ async def owned(session: AsyncSession, lease: Claim) -> tuple[Execution, datetim
         with_for_update=True,
         populate_existing=True,
     )
-    now = await _clock(session)
+    now = await database_time(session)
     if (
         run is None
         or run.status != "running"
@@ -172,6 +173,16 @@ def _stop(run: Execution, code: str) -> None:
         run.status = "outcome_unknown"
 
 
+def cancel_at_boundary(run: Execution) -> None:
+    _release(run)
+    if run.verification_key:
+        run.status = "outcome_unknown"
+        run.failure_code = "cancelled_during_verification"
+    else:
+        run.status = "cancelled"
+        run.failure_code = None
+
+
 def retry_delay(policy: RetryPolicy, retries: int, retry_after: timedelta) -> timedelta:
     seconds = min(policy.initial_delay_seconds * 2**retries, policy.max_delay_seconds)
     delay = uniform(seconds / 2, seconds) if policy.jitter else seconds
@@ -191,7 +202,16 @@ async def finish(session: AsyncSession, lease: Claim, result: Result) -> None:
         # A missing adapter or invalid snapshot cannot resolve an outstanding write.
         _stop(run, result.error_code or "verification_unavailable")
         return
-    await _transition(session, run, now, result)
+    if run.cancel_requested:
+        # Keep the in-flight attempt and its proof, but never dispatch a successor.
+        # Known results settle the effect below before the transaction commits.
+        _release(run)
+        run.status = "cancelled"
+        if result.outcome in (Outcome.VERIFY, Outcome.UNKNOWN):
+            run.status = "outcome_unknown"
+            run.failure_code = result.error_code
+    else:
+        await _transition(session, run, now, result)
     if result.step:
         await progress.record(
             session,
@@ -278,12 +298,14 @@ async def recover(session: AsyncSession, limit: int = 100) -> int:
     runs = (await session.scalars(query)).all()
     if not runs:
         return 0
-    now = await _clock(session)
+    now = await database_time(session)
     interrupted_verifications = await progress.interrupt(
         session, [(r.organization_id, r.id) for r in runs if r.status == "running"], now
     )
     for run in runs:
-        if run.deadline_at and run.deadline_at <= now:
+        if run.cancel_requested:
+            cancel_at_boundary(run)
+        elif run.deadline_at and run.deadline_at <= now:
             _stop(run, "deadline_exceeded")
         elif (run.organization_id, run.id) in interrupted_verifications:
             _stop(run, "verification_interrupted")

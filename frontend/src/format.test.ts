@@ -21,5 +21,5 @@ test("validates payment identifiers and currencies", () => {
 });
 test("polls only unfinished execution details", () => {
   expect(["pending", "running", "retry_wait"].every(active)).toBe(true);
-  expect(["failed", "succeeded", "outcome_unknown"].some(active)).toBe(false);
+  expect(["failed", "succeeded", "outcome_unknown", "cancelled"].some(active)).toBe(false);
 });

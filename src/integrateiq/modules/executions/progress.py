@@ -12,6 +12,10 @@ from integrateiq.modules.executions import effects
 from integrateiq.modules.executions.models import Execution, StepAttempt, StepExecution
 
 
+class CancellationRequested(Exception):
+    """Roll back any reservation if cancellation won the intent lock."""
+
+
 @dataclass(frozen=True)
 class StepResult:
     step_id: str
@@ -49,6 +53,8 @@ async def begin(
     kind: str = "read",
     operation_key: UUID | None = None,
 ) -> tuple[int, UUID] | None:
+    if run.cancel_requested:
+        raise CancellationRequested
     if run.verification_key and (
         kind not in ("verify", "reuse") or operation_key != run.verification_key
     ):
@@ -114,7 +120,9 @@ async def record(
         row.status = "outcome_unknown"
     else:
         row.status = (
-            run.status if error else ("skipped" if step.skipped else "succeeded")
+            ("failed" if run.status == "cancelled" else run.status)
+            if error
+            else ("skipped" if step.skipped else "succeeded")
         )
 
 

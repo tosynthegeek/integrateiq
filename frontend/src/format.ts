@@ -4,6 +4,7 @@ export const statuses: Record<string, string> = {
   retry_wait: "Retry scheduled",
   succeeded: "Succeeded",
   failed: "Failed",
+  cancelled: "Cancelled",
   outcome_unknown: "Outcome unknown",
 };
 export const stepStatuses: Record<string, string> = {

@@ -111,8 +111,22 @@ class Execution(Base):
             ["trigger_events.organization_id", "trigger_events.id"],
             name="fk_execution_receipt",
         ),
+        ForeignKeyConstraint(
+            ["organization_id", "replay_of"],
+            ["executions.organization_id", "executions.id"],
+            name="fk_replay_source",
+        ),
+        CheckConstraint(
+            "(replay_of IS NULL) = (replay_request_id IS NULL) AND replay_of <> id",
+            name="ck_replay_source",
+        ),
         UniqueConstraint(
-            "organization_id", "trigger_event_id", name="uq_execution_receipt"
+            "organization_id",
+            "trigger_event_id",
+            "replay_of",
+            "replay_request_id",
+            name="uq_replay_request",
+            postgresql_nulls_not_distinct=True,
         ),
         ForeignKeyConstraint(
             ["organization_id", "workflow_id", "workflow_version"],
@@ -132,7 +146,7 @@ class Execution(Base):
         Index("ix_execution_history", "organization_id", "created_at", "id"),
         CheckConstraint(
             "status IN ('pending', 'running', 'retry_wait', 'succeeded', "
-            "'failed', 'outcome_unknown')",
+            "'failed', 'outcome_unknown', 'cancelled')",
             name="ck_execution_status",
         ),
         CheckConstraint(
@@ -167,6 +181,9 @@ class Execution(Base):
     organization_id: Mapped[UUID] = mapped_column(primary_key=True)
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     trigger_event_id: Mapped[UUID]
+    replay_of: Mapped[UUID | None]
+    replay_request_id: Mapped[UUID | None]
+    cancel_requested: Mapped[bool] = mapped_column(server_default=text("false"))
     workflow_id: Mapped[UUID]
     workflow_version: Mapped[int]
     status: Mapped[str] = mapped_column(default="pending")
@@ -198,7 +215,7 @@ class StepExecution(Base):
         CheckConstraint("position > 0 AND attempt_count >= 0", name="ck_step_counts"),
         CheckConstraint(
             "status IN ('running', 'retry_wait', 'interrupted', 'succeeded', "
-            "'failed', 'skipped', 'outcome_unknown')",
+            "'failed', 'skipped', 'outcome_unknown', 'cancelled')",
             name="ck_step_status",
         ),
     )

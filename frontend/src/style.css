@@ -326,6 +326,7 @@ dialog {
 }
 .failed,
 .interrupted,
+.cancelled,
 .outcome_unknown,
 [role="alert"] {
   color: #af304a;
