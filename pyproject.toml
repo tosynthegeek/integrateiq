@@ -1,7 +1,7 @@
 [project]
 name = "integrateiq"
 version = "0.1.0"
-description = "Add your description here"
+description = "Multi-tenant integration and workflow orchestration platform"
 readme = "README.md"
 authors = [
     { name = "tosynthegeek", email = "oluwatosinojedapo@gmail.com" }
@@ -38,8 +38,31 @@ dependencies = [
 ]
 
 [project.scripts]
-integrateiq = "integrateiq:main"
+integrateiq = "integrateiq.main:main"
 
 [build-system]
 requires = ["uv_build>=0.11.16,<0.12.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pyright[nodejs]>=1.1.414",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pyright]
+include = ["src", "tests"]
+typeCheckingMode = "standard"
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-config --strict-markers"
+asyncio_default_fixture_loop_scope = "function"

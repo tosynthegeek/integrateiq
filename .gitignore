@@ -22,5 +22,13 @@ ENV/
 !.env.example
 !.env.*.example
 
+# Local payloads and test artifacts
+.local/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
 docs
 
