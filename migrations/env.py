@@ -1,0 +1,35 @@
+import asyncio
+
+from alembic import context
+from sqlalchemy.engine import Connection
+
+from integrateiq.core.config import Settings
+from integrateiq.infrastructure.database import Base, create_engine
+from integrateiq.modules.identity import models as identity_models  # noqa: F401
+
+
+def migrate(connection: Connection) -> None:
+    context.configure(
+        connection=connection,
+        target_metadata=Base.metadata,
+        compare_server_default=True,
+    )
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+async def run_online() -> None:
+    engine = create_engine(Settings())
+    try:
+        async with engine.connect() as connection:
+            await connection.run_sync(migrate)
+    finally:
+        await engine.dispose()
+
+
+if context.is_offline_mode():
+    context.configure(dialect_name="postgresql", literal_binds=True)
+    with context.begin_transaction():
+        context.run_migrations()
+else:
+    asyncio.run(run_online())

@@ -57,7 +57,7 @@ dev = [
 select = ["E", "F", "I", "B", "UP"]
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "migrations"]
 typeCheckingMode = "standard"
 venvPath = "."
 venv = ".venv"
@@ -66,3 +66,4 @@ venv = ".venv"
 testpaths = ["tests"]
 addopts = "--strict-config --strict-markers"
 asyncio_default_fixture_loop_scope = "function"
+markers = ["integration: requires the local Compose PostgreSQL service"]

@@ -1,0 +1,36 @@
+import asyncio
+
+import asyncpg
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.orm import DeclarativeBase
+
+from integrateiq.core.config import Settings
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def create_engine(settings: Settings) -> AsyncEngine:
+    return create_async_engine(
+        settings.database_url.get_secret_value(),
+        pool_pre_ping=True,
+        hide_parameters=True,
+    )
+
+
+async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
+    try:
+        async with asyncio.timeout(2), sessions() as session:
+            # Also fail readiness before the initial migration has been applied.
+            await session.execute(text("SELECT 1 FROM memberships LIMIT 0"))
+    except OSError, SQLAlchemyError, asyncpg.PostgresError, asyncpg.InterfaceError:
+        return False
+    return True

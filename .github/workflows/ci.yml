@@ -18,4 +18,7 @@ jobs:
       - run: uv run --locked ruff format --check .
       - run: uv run --locked ruff check .
       - run: uv run --locked pyright
+      - run: docker compose up -d --wait postgres
+      - run: uv run --locked alembic upgrade head
+      - run: uv run --locked alembic check
       - run: uv run --locked pytest

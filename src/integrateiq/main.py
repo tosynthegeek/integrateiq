@@ -1,12 +1,27 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure.database import create_engine, is_ready
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     config = settings or Settings()
-    app = FastAPI(title="IntegrateIQ", debug=config.app_debug)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        engine = create_engine(config)
+        app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            yield
+        finally:
+            await engine.dispose()
+
+    app = FastAPI(title="IntegrateIQ", debug=config.app_debug, lifespan=lifespan)
 
     @app.get("/health/live", tags=["health"])
     async def liveness() -> dict[str, str]:
@@ -14,6 +29,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health/ready", tags=["health"])
     async def readiness() -> dict[str, str]:
+        if not await is_ready(app.state.sessions):
+            raise HTTPException(status_code=503, detail="Database unavailable")
         return {"status": "ready"}
 
     return app
