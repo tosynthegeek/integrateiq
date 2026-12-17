@@ -2,8 +2,8 @@
 
 IntegrateIQ is a multi-tenant integration and workflow orchestration project.
 The current increment provides a FastAPI application, PostgreSQL storage,
-local authentication, organization-scoped permissions, an audit trail and
-versioned REST connections with read-only health checks.
+local authentication, organization-scoped permissions, an audit trail,
+versioned REST connections and a declarative mapping engine.
 Production identity integration is planned for a later phase.
 
 ## Run with Docker Compose
@@ -166,6 +166,68 @@ Disabling blocks new checks across all revisions. An in-flight check may finish.
 Checks have a 1–10 second deadline, reject redirects and return only `healthy`
 and `reason` for completed probes. A second simultaneous check of the same
 connection on one API process returns 409.
+
+## Preview an order mapping in Python
+
+[The order example](examples/order-mapping.json) describes the data rules
+for a payment lookup and an ERP purchase order. Run this example in the
+repository root after `uv sync --locked`. It uses fixtures and performs no
+network calls or database writes.
+
+```sh
+uv run --locked python - <<'PY'
+from pathlib import Path
+from integrateiq.modules.mapping import MappingPlan, check_output, prepare
+
+plan = MappingPlan.model_validate_json(Path("examples/order-mapping.json").read_text())
+verify, purchase = plan.steps
+event = {
+    "order_id": "order-001", "customer": {"name": "  Alex  "},
+    "payment_id": "pay-001", "total_minor": 12500, "currency": "USD",
+}
+payment = {
+    "payment_id": "pay-001", "status": "paid",
+    "amount_minor": 12500, "currency": "USD",
+}
+print(prepare(verify, event, {}))
+check_output(verify, event, {}, payment)
+print(prepare(purchase, event, {verify.id: payment}))
+PY
+```
+
+The purchase order contains `"Amount": "125.00"` and `"CustomerName": "Alex"`.
+Changing the payment ID, paid status, minor-unit amount or currency raises
+`MappingError` before the example prepares the purchase order.
+
+### Rule semantics
+
+- Validate the complete, ordered `MappingPlan` first. Dotted source paths
+  start at `event` or `steps.<earlier_id>.output`. Only a post-call `assert`
+  may reference the current step. Dotted target names create nested objects.
+- `prepare` checks the event against `source_schema`, evaluates `when`, maps
+  the fields and validates `target_schema`. A skipped step returns `None`.
+  `check_output` checks each assertion before the caller accepts the result.
+- A missing field takes its default or is omitted. Explicit null is preserved.
+  Required fields reject missing or null results. Scalar values are strings,
+  integers and booleans. Use `items` and an explicit `max_items` (1–1000)
+  for a single level of record lists, with paths such as `item.sku`.
+- Conditions support `exists`, `left` with `equals` or `equals_from`, and
+  `and` or `or` groups up to eight levels. Presence includes null. Equality
+  requires matching scalar types, so `true` differs from `1`.
+- Text transforms include `strip`, `lower`, `upper` and `enum` with an
+  `args.values` dictionary. `boolean` accepts booleans, 0/1 and corresponding
+  text, including true/false. `date` emits ISO dates. `datetime` requires
+  an offset and emits UTC.
+- `decimal`, `minor_units_to_decimal` and `decimal_to_minor_units` require
+  `args.scale` (0–9). Supply integer minor units or decimal text for major
+  units. Decimal results use fixed-scale strings. Floats and conversions
+  that would discard nonzero digits fail.
+- Contracts use a restricted offline subset of JSON Schema 2020-12 for object
+  properties, required fields, arrays, scalar types, size and numeric bounds,
+  enums and constants. Unsupported keywords and external references fail
+  during plan validation.
+
+Workflow storage, publishing and the dry-run API are separate from this module.
 
 ## Verify changes
 
