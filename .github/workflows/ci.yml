@@ -30,15 +30,17 @@ jobs:
       - run: npx playwright install --with-deps chromium --only-shell
         working-directory: frontend
       - run: docker compose up -d --wait postgres
-      - run: docker compose build api payment-rest worker
+      - run: docker compose build api payment-rest erp-soap worker
       - run: docker compose run --rm api alembic upgrade head
       - run: uv run --locked alembic check
       - run: docker compose run --rm worker python -m integrateiq.workers --once
-      - run: docker compose up -d --wait --wait-timeout 60 api payment-rest
+      - run: docker compose up -d --wait --wait-timeout 60 api payment-rest erp-soap
       - run: docker compose exec -T api python - < tests/smoke_runtime.py
       - run: docker compose exec -T api python - < tests/smoke_payments.py
+      - run: docker compose exec -T api python - < tests/smoke_orders.py
       - run: uv run --locked pytest
         env:
+          TEST_ERP_SIMULATOR: "1"
           TEST_PAYMENT_SIMULATOR: "1"
           TEST_DASHBOARD: "1"
       - name: Run the optional Service Bus emulator contract tests

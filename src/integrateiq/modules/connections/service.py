@@ -5,13 +5,13 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from integrateiq.connectors.rest import RestConfig, validate_target
+from integrateiq.connectors.http import HttpConfig, validate_target
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
 from integrateiq.modules.connections.models import Connection, ConnectionVersion
 
 
-class ConnectionInfo(RestConfig):
+class ConnectionInfo(HttpConfig):
     id: UUID
     revision: int
     enabled: bool
@@ -90,7 +90,7 @@ async def list_connections(
 def record_revision(
     session: AsyncSession,
     connection: Connection,
-    config: RestConfig,
+    config: HttpConfig,
     actor_id: UUID,
     correlation_id: UUID,
     changed: list[str],
@@ -123,7 +123,7 @@ async def register(
     organization_id: UUID,
     actor_id: UUID,
     correlation_id: UUID,
-    config: RestConfig,
+    config: HttpConfig,
     settings: Settings,
 ) -> ConnectionInfo:
     validate_target(config, organization_id, settings)
@@ -158,7 +158,7 @@ async def revise(
     enabled = changes.pop("enabled", connection.enabled)
     if enabled is None:
         raise ValueError("Invalid enabled flag")
-    config = RestConfig.model_validate({**prior.config, **changes})
+    config = HttpConfig.model_validate({**prior.config, **changes})
     changed = [
         key
         for key, value in config.model_dump().items()
@@ -178,10 +178,10 @@ async def revise(
     )
 
 
-async def validate_rest_revisions(
+async def validate_http_revisions(
     session: AsyncSession,
     organization_id: UUID,
-    references: set[tuple[UUID, int]],
+    references: set[tuple[UUID, int, str]],
     settings: Settings,
     *,
     lock: bool,
@@ -194,7 +194,7 @@ async def validate_rest_revisions(
             ConnectionVersion.organization_id == organization_id,
             Connection.enabled.is_(True),
             tuple_(ConnectionVersion.connection_id, ConnectionVersion.revision).in_(
-                references
+                {(cid, revision) for cid, revision, _ in references}
             ),
         )
     )
@@ -204,18 +204,20 @@ async def validate_rest_revisions(
     if len(versions) != len(references):
         raise MissingConnection
     for version in versions:
-        validate_target(
-            RestConfig.model_validate(version.config), organization_id, settings
-        )
+        target = HttpConfig.model_validate(version.config)
+        if (version.connection_id, version.revision, target.protocol) not in references:
+            raise MissingConnection
+        validate_target(target, organization_id, settings)
 
 
-async def enabled_rest_revision(
+async def enabled_http_revision(
     session: AsyncSession,
     organization_id: UUID,
     connection_id: UUID,
     revision: int,
     settings: Settings,
-) -> RestConfig:
+    protocol: str,
+) -> HttpConfig:
     """Hold a shared lock on the live switch through the attempt intent commit."""
     config = await session.scalar(
         select(ConnectionVersion.config)
@@ -230,6 +232,8 @@ async def enabled_rest_revision(
     )
     if config is None:
         raise MissingConnection
-    target = RestConfig.model_validate(config)
+    target = HttpConfig.model_validate(config)
+    if target.protocol != protocol:
+        raise MissingConnection
     validate_target(target, organization_id, settings)
     return target

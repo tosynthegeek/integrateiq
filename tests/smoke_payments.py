@@ -6,13 +6,14 @@ from uuid import uuid4
 
 import httpx
 
-from integrateiq.connectors.rest import RestConfig, get_payment, health_check
+from integrateiq.connectors.http import HttpConfig, health_check
+from integrateiq.connectors.rest import get_payment
 from integrateiq.core.config import Settings
 
 
 async def main() -> None:
     origin = "http://payment-rest:8080"
-    config = RestConfig(name="Payment simulator", base_url=origin)
+    config = HttpConfig(name="Payment simulator", base_url=origin)
     result = await health_check(config, uuid4(), Settings())
     assert result.healthy, result.reason
 

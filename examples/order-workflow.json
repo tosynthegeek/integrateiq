@@ -1,0 +1,153 @@
+{
+  "expected_revision": 0,
+  "definition": {
+    "trigger": {
+      "type": "manual"
+    },
+    "steps": [
+      {
+        "id": "verify_payment",
+        "connection_id": "00000000-0000-0000-0000-000000000000",
+        "connection_revision": 1,
+        "operation": {
+          "type": "http",
+          "method": "GET",
+          "path": "/payments/{payment_id}"
+        },
+        "mapping": {
+          "source_schema": {
+            "type": "object",
+            "required": [
+              "payment_id",
+              "total_minor",
+              "currency"
+            ],
+            "properties": {
+              "payment_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "total_minor": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "currency": {
+                "const": "USD"
+              }
+            }
+          },
+          "fields": {
+            "payment_id": {
+              "from": "event.payment_id",
+              "required": true
+            }
+          }
+        },
+        "assert": [
+          {
+            "left": "steps.verify_payment.output.payment_id",
+            "equals_from": "event.payment_id"
+          },
+          {
+            "left": "steps.verify_payment.output.status",
+            "equals": "paid"
+          },
+          {
+            "left": "steps.verify_payment.output.amount_minor",
+            "equals_from": "event.total_minor"
+          },
+          {
+            "left": "steps.verify_payment.output.currency",
+            "equals_from": "event.currency"
+          }
+        ]
+      },
+      {
+        "id": "create_purchase_order",
+        "mapping": {
+          "fields": {
+            "PurchaseOrderID": {
+              "from": "event.order_id",
+              "required": true
+            },
+            "CustomerName": {
+              "from": "event.customer.name",
+              "transform": "strip",
+              "required": true
+            },
+            "Amount": {
+              "from": "event.total_minor",
+              "transform": "minor_units_to_decimal",
+              "args": {
+                "scale": 2
+              },
+              "required": true
+            },
+            "CurrencyCode": {
+              "from": "steps.verify_payment.output.currency",
+              "required": true
+            }
+          },
+          "target_schema": {
+            "type": "object",
+            "required": [
+              "PurchaseOrderID",
+              "CustomerName",
+              "Amount",
+              "CurrencyCode"
+            ],
+            "properties": {
+              "PurchaseOrderID": {
+                "type": "string",
+                "minLength": 1
+              },
+              "CustomerName": {
+                "type": "string",
+                "minLength": 1
+              },
+              "Amount": {
+                "type": "string"
+              },
+              "CurrencyCode": {
+                "const": "USD"
+              }
+            },
+            "additionalProperties": false
+          },
+          "source_schema": {
+            "type": "object",
+            "required": [
+              "order_id",
+              "customer"
+            ],
+            "properties": {
+              "order_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "customer": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "connection_id": "11111111-1111-1111-1111-111111111111",
+        "connection_revision": 1,
+        "operation": {
+          "type": "soap",
+          "action": "CreatePurchaseOrder",
+          "contract": "orders-v1"
+        }
+      }
+    ]
+  }
+}

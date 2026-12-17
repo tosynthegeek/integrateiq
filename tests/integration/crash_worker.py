@@ -41,7 +41,9 @@ async def crash(stage: str) -> None:
         destination = FakeDestination(Path(sys.argv[2]))
 
         async def write_and_exit(claim: service.Claim) -> service.Result:
-            result = await writes.execute(sessions, claim, STEP, ORDER, destination)
+            result = await writes.execute(
+                sessions, claim, STEP, destination.bind(ORDER)
+            )
             assert result.outcome == service.Outcome.SUCCEEDED
             os._exit(42)
 

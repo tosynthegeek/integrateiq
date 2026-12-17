@@ -6,3 +6,6 @@
 !src/**/*.py
 !migrations/**/*.py
 !migrations/script.py.mako
+
+!src/**/*.wsdl
+!src/**/*.xsd

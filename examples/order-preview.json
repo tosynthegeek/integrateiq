@@ -1,0 +1,12 @@
+{
+  "expected_revision": 1,
+  "event": {"order_id": "PO-001", "customer": {"name": "A & B"}, "payment_id": "pay-001", "total_minor": 12500, "currency": "USD"},
+  "fixtures": {
+    "verify_payment": {
+      "payment_id": "pay-001",
+      "status": "paid",
+      "amount_minor": 12500,
+      "currency": "USD"
+    }
+  }
+}

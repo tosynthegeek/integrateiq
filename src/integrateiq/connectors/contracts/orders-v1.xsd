@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:erp="urn:integrateiq:orders:v1"
+           targetNamespace="urn:integrateiq:orders:v1" elementFormDefault="qualified">
+  <xs:simpleType name="Identifier">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[a-zA-Z0-9_-]{1,64}"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:complexType name="Order">
+    <xs:sequence>
+      <xs:element name="PurchaseOrderID" type="erp:Identifier"/>
+      <xs:element name="CustomerName">
+        <xs:simpleType><xs:restriction base="xs:string">
+          <xs:minLength value="1"/>
+          <xs:maxLength value="120"/>
+        </xs:restriction></xs:simpleType>
+      </xs:element>
+      <xs:element name="Amount">
+        <xs:simpleType><xs:restriction base="xs:decimal">
+          <xs:pattern value="(0|[1-9][0-9]{0,15})[.][0-9]{2}"/>
+        </xs:restriction></xs:simpleType>
+      </xs:element>
+      <xs:element name="CurrencyCode" type="xs:string" fixed="USD"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="Receipt">
+    <xs:complexContent><xs:extension base="erp:Order">
+      <xs:sequence>
+        <xs:element name="Reference" type="erp:Identifier"/>
+      </xs:sequence>
+    </xs:extension></xs:complexContent>
+  </xs:complexType>
+  <xs:element name="CreatePurchaseOrder" type="erp:Order"/>
+  <xs:element name="GetPurchaseOrder">
+    <xs:complexType><xs:sequence>
+      <xs:element name="PurchaseOrderID" type="erp:Identifier"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="CreatePurchaseOrderResponse" type="erp:Receipt"/>
+  <xs:element name="GetPurchaseOrderResponse" type="erp:Receipt"/>
+</xs:schema>

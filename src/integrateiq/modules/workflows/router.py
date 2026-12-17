@@ -2,10 +2,11 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
-from sqlalchemy import select
+from sqlalchemy import cast, func, select
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.orm import defer
 
-from integrateiq.connectors.rest import TargetDenied
+from integrateiq.connectors.http import TargetDenied
 from integrateiq.modules.connections.service import MissingConnection
 from integrateiq.modules.identity.auth import CurrentUser, Session, tenant_access
 from integrateiq.modules.identity.permissions import Permission
@@ -115,6 +116,12 @@ async def published_workflows(
             Workflow.id,
             Workflow.name,
             WorkflowVersion.version,
+            (
+                ~func.jsonb_path_exists(
+                    cast(WorkflowVersion.definition, JSONB),
+                    cast('$.steps[*] ? (@.operation.type != "http")', JSONPATH),
+                )
+            ).label("payment_only"),
             WorkflowVersion.definition["trigger"]["type"].as_string().label("trigger"),
         )
         .join(WorkflowVersion)

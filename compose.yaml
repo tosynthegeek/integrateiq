@@ -8,6 +8,7 @@ services:
       LOCAL_AUTH_TOKENS:
       LOCAL_WEBHOOK_ENDPOINTS:
       LOCAL_STORAGE_PATH: /app/.local/storage
+      SOAP_ALLOWED_ORIGINS: '["http://erp-soap:8080"]'
       REST_ALLOWED_ORIGINS: '["http://payment-rest:8080"]'
       DATABASE_URL: postgresql+asyncpg://integrateiq:localdev@postgres:5432/integrateiq
     ports:
@@ -24,6 +25,7 @@ services:
     command: ["python", "-m", "integrateiq.workers"]
     environment:
       APP_ENV: development
+      SOAP_ALLOWED_ORIGINS: '["http://erp-soap:8080"]'
       REST_ALLOWED_ORIGINS: '["http://payment-rest:8080"]'
       LOCAL_STORAGE_PATH: /app/.local/storage
       DATABASE_URL: postgresql+asyncpg://integrateiq:localdev@postgres:5432/integrateiq
@@ -49,6 +51,21 @@ services:
       timeout: 5s
       retries: 6
 
+  erp-soap:
+    build: .
+    profiles: ["demo"]
+    command: ["python", "/simulators/erp_soap.py"]
+    volumes:
+      - ./simulators:/simulators:ro
+      - erp_data:/app/.local/storage
+    ports:
+      - "127.0.0.1:18081:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+
   postgres:
     image: postgres:18
     environment:
@@ -68,3 +85,4 @@ services:
 volumes:
   postgres_data:
   input_data:
+  erp_data:

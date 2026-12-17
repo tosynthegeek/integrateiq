@@ -44,7 +44,9 @@ async def process(
     final: bool = True,
 ) -> bool:
     async def write(claim: Claim) -> Result:
-        return await writes.execute(sessions, claim, STEP, intent, partner, final=final)
+        return await writes.execute(
+            sessions, claim, STEP, partner.bind(intent), final=final
+        )
 
     broker = LocalBroker(sessions)
     await publish_next(sessions, broker)
@@ -273,7 +275,7 @@ async def test_interrupted_write_never_authorizes_new_send_or_stale_result(
     async with sessions.begin() as db:
         claim = await service.claim(db, msg, uuid4())
         assert claim
-    result = await writes.execute(sessions, claim, STEP, ORDER, partner)
+    result = await writes.execute(sessions, claim, STEP, partner.bind(ORDER))
     await recover(sessions, deadline=case == "deadline")
     with pytest.raises(service.OwnershipLost):
         async with sessions.begin() as db:
@@ -287,7 +289,7 @@ async def test_interrupted_write_never_authorizes_new_send_or_stale_result(
             fresh = replace(msg, generation=2, message_id=row.id, due_at=row.due_at)
             verify = await service.claim(db, fresh, uuid4())
             assert verify
-        await writes.execute(sessions, verify, STEP, ORDER, partner)
+        await writes.execute(sessions, verify, STEP, partner.bind(ORDER))
         await recover(sessions)
     run = await load(sessions, msg.execution_id)
     assert run.status == "outcome_unknown" and run.verification_key
@@ -334,7 +336,9 @@ async def test_effect_confirmation_and_next_dispatch_rollback_together(
     async with sessions.begin() as db:
         claim = await service.claim(db, msg, uuid4())
         assert claim
-    result = await writes.execute(sessions, claim, STEP, ORDER, partner, final=False)
+    result = await writes.execute(
+        sessions, claim, STEP, partner.bind(ORDER), final=False
+    )
     with pytest.raises(IntegrityError):
         async with sessions.begin() as db:
             await service.finish(db, claim, result)

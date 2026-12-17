@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from integrateiq.connectors.soap import Order, OrderId, OrderReceipt
 from integrateiq.modules.mapping.rules import MappingPlan, Rule, StepRules
 
 
@@ -35,14 +36,32 @@ class PaymentLookup(Rule):
     path: Literal["/payments/{payment_id}"]
 
 
+class SoapOperation(Rule):
+    type: Literal["soap"]
+    action: Literal["CreatePurchaseOrder", "GetPurchaseOrder"]
+    contract: Literal["orders-v1"]
+
+
 class WorkflowStep(StepRules):
     connection_id: UUID = Field(strict=False)
     connection_revision: int = Field(ge=1, le=2147483647)
-    operation: PaymentLookup
+    operation: PaymentLookup | SoapOperation = Field(discriminator="type")
 
     @model_validator(mode="after")
     def validate_parameters(self) -> Self:
         fields = self.mapping.fields
+        if isinstance(self.operation, SoapOperation):
+            create = self.operation.action == "CreatePurchaseOrder"
+            required = Order.model_fields if create else OrderId.model_fields
+            if set(fields) != set(required) or any(
+                not rule.required or rule.items for rule in fields.values()
+            ):
+                raise ValueError(
+                    "SOAP operation requires the exact scalar order fields"
+                )
+            if create and self.assertions:
+                raise ValueError("Write proof is enforced by the order contract")
+            return self
         if (
             set(fields) != {"payment_id"}
             or not fields["payment_id"].required
@@ -55,6 +74,18 @@ class WorkflowStep(StepRules):
 class Definition(MappingPlan[WorkflowStep]):
     trigger: Manual | Webhook = Field(discriminator="type")
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
+
+    @model_validator(mode="after")
+    def payment_before_order(self) -> Self:
+        verified = False
+        for step in self.steps:
+            if isinstance(step.operation, PaymentLookup):
+                verified |= step.when is None
+            elif step.operation.action == "CreatePurchaseOrder" and not verified:
+                raise ValueError(
+                    "An unconditional payment verification must precede order creation"
+                )
+        return self
 
 
 class CreateWorkflow(Rule):
@@ -82,13 +113,13 @@ class PaymentOutput(PaymentInput):
 
 class DryRun(Revision):
     event: dict[str, Any]
-    fixtures: dict[str, PaymentOutput] = Field(max_length=100)
+    fixtures: dict[str, PaymentOutput | OrderReceipt] = Field(max_length=100)
 
 
 class PreviewStep(BaseModel):
     id: str
     status: Literal["passed", "skipped"]
-    mapped_input: PaymentInput | None = None
+    mapped_input: PaymentInput | Order | OrderId | None = None
 
 
 class Summary(BaseModel):
@@ -108,6 +139,7 @@ class PublishedSummary(BaseModel):
     name: str
     version: int
     trigger: Literal["manual", "webhook"]
+    payment_only: bool
 
 
 class VersionSummary(BaseModel):

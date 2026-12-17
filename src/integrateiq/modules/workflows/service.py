@@ -4,16 +4,20 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from integrateiq.connectors.soap import Order, OrderReceipt
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
-from integrateiq.modules.connections.service import validate_rest_revisions
+from integrateiq.modules.connections.service import validate_http_revisions
 from integrateiq.modules.mapping import MappingError
 from integrateiq.modules.workflows.models import Workflow, WorkflowVersion
+from integrateiq.modules.workflows.orders import prepare_order, verify_lookup
 from integrateiq.modules.workflows.payment import prepare_payment, verify_payment
 from integrateiq.modules.workflows.schemas import (
     Definition,
     DryRun,
+    PaymentOutput,
     PreviewStep,
+    SoapOperation,
 )
 
 
@@ -56,8 +60,15 @@ async def validate_connections(
     *,
     lock: bool,
 ) -> None:
-    pins = {(step.connection_id, step.connection_revision) for step in definition.steps}
-    await validate_rest_revisions(
+    pins = {
+        (
+            step.connection_id,
+            step.connection_revision,
+            "soap" if step.operation.type == "soap" else "rest",
+        )
+        for step in definition.steps
+    }
+    await validate_http_revisions(
         session, workflow.organization_id, pins, settings, lock=lock
     )
 
@@ -126,12 +137,28 @@ def preview(definition: Definition, request: DryRun) -> list[PreviewStep]:
     outputs = {}
     results: list[PreviewStep] = []
     for step in definition.steps:
+        fixture = request.fixtures.get(step.id)
+        if isinstance(step.operation, SoapOperation):
+            prepared = prepare_order(step, request.event, outputs)
+            if prepared is None:
+                results.append(PreviewStep(id=step.id, status="skipped"))
+                continue
+            model, _ = prepared
+            if isinstance(model, Order):
+                if fixture is not None:
+                    raise MappingError("unexpected_write_fixture", step.id)
+                outputs[step.id] = {"external_reference": "preview"}
+            else:
+                if not isinstance(fixture, OrderReceipt):
+                    raise MappingError("missing_fixture", step.id)
+                outputs[step.id] = verify_lookup(step, request.event, outputs, fixture)
+            results.append(PreviewStep(id=step.id, status="passed", mapped_input=model))
+            continue
         payment = prepare_payment(step, request.event, outputs)
         if payment is None:
             results.append(PreviewStep(id=step.id, status="skipped"))
             continue
-        fixture = request.fixtures.get(step.id)
-        if fixture is None:
+        if not isinstance(fixture, PaymentOutput):
             raise MappingError("missing_fixture", step.id)
         outputs[step.id] = verify_payment(step, request.event, outputs, fixture)
         results.append(PreviewStep(id=step.id, status="passed", mapped_input=payment))

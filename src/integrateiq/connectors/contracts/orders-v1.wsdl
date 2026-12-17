@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+             xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+             xmlns:xs="http://www.w3.org/2001/XMLSchema"
+             xmlns:erp="urn:integrateiq:orders:v1" targetNamespace="urn:integrateiq:orders:v1">
+  <types>
+    <xs:schema>
+      <xs:import namespace="urn:integrateiq:orders:v1" schemaLocation="orders-v1.xsd"/>
+    </xs:schema>
+  </types>
+  <message name="CreatePurchaseOrderInput"><part name="body" element="erp:CreatePurchaseOrder"/></message>
+  <message name="CreatePurchaseOrderOutput"><part name="body" element="erp:CreatePurchaseOrderResponse"/></message>
+  <message name="GetPurchaseOrderInput"><part name="body" element="erp:GetPurchaseOrder"/></message>
+  <message name="GetPurchaseOrderOutput"><part name="body" element="erp:GetPurchaseOrderResponse"/></message>
+  <portType name="Orders">
+    <operation name="CreatePurchaseOrder">
+      <input message="erp:CreatePurchaseOrderInput"/>
+      <output message="erp:CreatePurchaseOrderOutput"/>
+    </operation>
+    <operation name="GetPurchaseOrder">
+      <input message="erp:GetPurchaseOrderInput"/>
+      <output message="erp:GetPurchaseOrderOutput"/>
+    </operation>
+  </portType>
+  <binding name="OrdersBinding" type="erp:Orders">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="CreatePurchaseOrder">
+      <soap:operation soapAction="urn:integrateiq:orders:v1/CreatePurchaseOrder"/>
+      <input><soap:body use="literal"/></input>
+      <output><soap:body use="literal"/></output>
+    </operation>
+    <operation name="GetPurchaseOrder">
+      <soap:operation soapAction="urn:integrateiq:orders:v1/GetPurchaseOrder"/>
+      <input><soap:body use="literal"/></input>
+      <output><soap:body use="literal"/></output>
+    </operation>
+  </binding>
+  <service name="OrderService">
+    <port name="OrdersPort" binding="erp:OrdersBinding">
+      <soap:address location="https://contracts.invalid/orders"/>
+    </port>
+  </service>
+</definitions>

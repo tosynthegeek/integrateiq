@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from uuid import UUID
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from integrateiq.modules.executions import writes
 from integrateiq.modules.executions.effects import Intent
 from integrateiq.modules.executions.progress import StepResult
@@ -13,10 +15,18 @@ STEP = StepResult("create_order", 1)
 
 
 class FakeDestination:
+    http_status: int | None = None
+
     def __init__(self, path: Path) -> None:
         self.path = path
         self.sends: list[UUID] = []
         self.lookups: list[UUID] = []
+
+    def bind(self, intent: Intent) -> writes.Bind:
+        async def resolve(_: AsyncSession) -> tuple[Intent, writes.Destination]:
+            return intent, self
+
+        return resolve
 
     @property
     def records(self) -> list[writes.Receipt]:

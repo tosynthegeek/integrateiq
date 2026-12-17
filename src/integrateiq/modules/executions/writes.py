@@ -1,6 +1,7 @@
 """Run one write or one verification through the execution consumer."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import UUID
@@ -31,6 +32,9 @@ class Rejected(Exception):
 
 
 class Destination(Protocol):
+    @property
+    def http_status(self) -> int | None: ...
+
     async def send(
         self, intent: Intent, operation_key: UUID, trace_id: UUID
     ) -> Receipt | None: ...
@@ -38,6 +42,9 @@ class Destination(Protocol):
     async def lookup(
         self, business_key: str, operation_key: UUID, trace_id: UUID
     ) -> Receipt | None: ...
+
+
+type Bind = Callable[[AsyncSession], Awaitable[tuple[Intent, Destination]]]
 
 
 class _Exhausted(Exception):
@@ -48,13 +55,13 @@ async def execute(
     sessions: async_sessionmaker[AsyncSession],
     claim: Claim,
     step: StepResult,
-    intent: Intent,
-    destination: Destination,
+    bind: Bind,
     *,
     final: bool = True,
 ) -> Result:
     try:
         async with sessions.begin() as session:
+            intent, destination = await bind(session)
             run, now = await service.owned(session, claim)
             policy = await service.retry_policy(session, run)
             effect, kind = await effects.reserve(session, run, step.step_id, intent)
@@ -94,17 +101,20 @@ async def execute(
                         intent.business_key, key, trace_id
                     )
         except NotSent:
+            step = replace(step, http_status=destination.http_status)
             if kind == "write":
                 return Result(
                     Outcome.RETRY_SAFE, error_code="write_not_sent", step=step
                 )
         except Rejected:
+            step = replace(step, http_status=destination.http_status)
             if kind == "write":
                 return Result(Outcome.FAILED, error_code="write_rejected", step=step)
         except OSError:
             # Includes timeout and connection loss. Neither proves non-delivery.
             pass
 
+        step = replace(step, http_status=destination.http_status)
         if (
             receipt is None
             or receipt.business_key != intent.business_key

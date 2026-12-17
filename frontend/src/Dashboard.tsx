@@ -28,7 +28,7 @@ export function Dashboard({ api, membership }: { api: Api; membership: Membershi
     queryKey: ["catalog", org],
     queryFn: ({ signal }) => api.catalog(signal),
   });
-  const manual = catalog.data?.filter((w) => w.trigger === "manual") ?? [];
+  const manual = catalog.data?.filter((w) => w.trigger === "manual" && w.payment_only) ?? [];
   const name = (id: string) =>
     catalog.data?.find((w) => w.id === id)?.name ?? `Workflow ${id.slice(0, 8)}`;
   const after = pages.at(-1) ?? "";
@@ -92,7 +92,7 @@ export function Dashboard({ api, membership }: { api: Api; membership: Membershi
       {catalog.isError && <p role="alert">Workflows unavailable. Refresh or sign in again.</p>}
       {canRun && catalog.isSuccess && !manual.length && (
         <p className="notice">
-          Publish a workflow with a manual trigger to run a payment check here.
+          Publish a payment-only workflow with a manual trigger to run a payment check here.
         </p>
       )}
       <div className="workspace">

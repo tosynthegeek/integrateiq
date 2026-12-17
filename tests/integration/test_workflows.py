@@ -325,6 +325,7 @@ async def test_published_catalog_is_scoped_and_omits_drafts(
     assert (await client.get(url)).status_code == 403
     expected = {
         "id": workflow_id,
+        "payment_only": True,
         "name": "Order check",
         "trigger": "manual",
         "version": 1,

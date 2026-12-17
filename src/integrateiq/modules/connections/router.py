@@ -3,7 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from integrateiq.connectors import rest
+from integrateiq.connectors import http
 from integrateiq.modules.connections import service
 from integrateiq.modules.connections.service import ConnectionInfo, Patch
 from integrateiq.modules.identity.auth import CurrentUser, Session, tenant_access
@@ -31,7 +31,7 @@ async def connections(
 
 @router.post("", status_code=201)
 async def create_connection(
-    config: rest.RestConfig,
+    config: http.HttpConfig,
     tenant: WriteTenant,
     user: CurrentUser,
     session: Session,
@@ -46,7 +46,7 @@ async def create_connection(
             config,
             request.app.state.settings,
         )
-    except rest.TargetDenied:
+    except http.TargetDenied:
         raise HTTPException(422, "Endpoint or credential not approved") from None
     await session.commit()
     return result
@@ -90,7 +90,7 @@ async def update_connection(
         raise HTTPException(404, "Connection not found") from None
     except service.StaleRevision:
         raise HTTPException(409, "Connection revision changed") from None
-    except ValueError, rest.TargetDenied:
+    except ValueError, http.TargetDenied:
         raise HTTPException(422, "Invalid or unapproved configuration") from None
     await session.commit()
     return result
@@ -103,7 +103,7 @@ async def test_connection(
     session: Session,
     request: Request,
     revision: Revision = None,
-) -> rest.ProbeResult:
+) -> http.ProbeResult:
     active: set[tuple[UUID, UUID]] = request.app.state.active_probes
     key = tenant, connection_id
     if key in active:
@@ -115,13 +115,13 @@ async def test_connection(
         )
         if not connection.enabled:
             raise HTTPException(409, "Connection disabled")
-        config = rest.RestConfig.model_validate(version.config)
+        config = http.HttpConfig.model_validate(version.config)
         # Release the database connection before DNS or external I/O.
         await session.commit()
-        return await rest.health_check(config, tenant, request.app.state.settings)
+        return await http.health_check(config, tenant, request.app.state.settings)
     except service.MissingConnection:
         raise HTTPException(404, "Connection not found") from None
-    except rest.TargetDenied:
+    except http.TargetDenied:
         raise HTTPException(422, "Endpoint or credential not approved") from None
     finally:
         active.remove(key)

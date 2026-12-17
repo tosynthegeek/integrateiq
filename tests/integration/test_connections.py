@@ -8,7 +8,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from integrateiq.connectors.rest import ProbeResult
+from integrateiq.connectors.http import ProbeResult
 from integrateiq.modules.audit.models import AuditEvent
 from integrateiq.modules.connections.models import ConnectionVersion
 from integrateiq.modules.identity.seed import demo_id
@@ -66,7 +66,7 @@ async def test_revision_history_and_disable(
     assert (await client.get(url, headers=headers())).json()["timeout_seconds"] == 2
     assert (await client.get(url + "?revision=3", headers=headers())).status_code == 404
     with patch(
-        "integrateiq.connectors.rest.health_check", new_callable=AsyncMock
+        "integrateiq.connectors.http.health_check", new_callable=AsyncMock
     ) as check:
         check.return_value = ProbeResult(healthy=True, reason="ok")
         assert (await client.post(url + "/test?revision=1", headers=headers())).json()[
@@ -174,7 +174,7 @@ async def test_one_active_probe_and_no_lock_during_io(client: AsyncClient) -> No
         await finish.wait()
         return ProbeResult(healthy=True, reason="ok")
 
-    with patch("integrateiq.connectors.rest.health_check", slow_probe):
+    with patch("integrateiq.connectors.http.health_check", slow_probe):
         async with asyncio.timeout(5):
             first = asyncio.create_task(client.post(url + "/test", headers=headers()))
             try:

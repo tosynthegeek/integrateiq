@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import uvicorn
 from httpx import AsyncClient
-from workflow_helpers import FIRST, save, setup_draft
+from workflow_helpers import FIRST, save, setup_draft, setup_orders
 
 from integrateiq.core.config import Settings
 from integrateiq.main import create_app
@@ -25,6 +25,9 @@ async def test_dashboard(client: AsyncClient, app_settings: Settings) -> None:
     url, draft = await setup_draft(client)
     await save(client, url, draft)
     assert (await client.post(url + "/publish", json=FIRST)).status_code == 200
+    orders_url, orders = await setup_orders(client, app_settings)
+    await save(client, orders_url, orders)
+    assert (await client.post(orders_url + "/publish", json=FIRST)).status_code == 200
     server = uvicorn.Server(
         uvicorn.Config(create_app(app_settings), access_log=False, log_level="warning")
     )

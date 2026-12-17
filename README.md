@@ -3,11 +3,12 @@
 IntegrateIQ is a multi-tenant integration and workflow orchestration project.
 The current increment provides a FastAPI application, PostgreSQL storage,
 local authentication, organization-scoped permissions, an audit trail,
-versioned REST connections, a declarative mapping engine, workflow drafts
+versioned REST and SOAP connections, a declarative mapping engine, workflow drafts
 with fixture previews and immutable publication, and durable submission
 through manual requests and signed webhooks. A separate worker publishes
 pending work to the local PostgreSQL queue or Azure Service Bus, verifies
-payments and recovers interrupted reads. The [React dashboard](#run-the-execution-dashboard)
+payments and creates ERP purchase orders. It reconciles uncertain writes by
+looking up the original order. The [React dashboard](#run-the-execution-dashboard)
 submits manual payment checks and shows execution and attempt history.
 Production identity integration is planned for a later phase.
 
@@ -80,7 +81,8 @@ Environment variables take precedence over the file.
 | `LOCAL_STORAGE_PATH` | Directory for large inputs. Defaults to `.local/storage` for host Python. Compose uses the `input_data` volume at `/app/.local/storage`. |
 | `DATABASE_URL` | SQLAlchemy `postgresql+asyncpg` URL for the API and Alembic. Defaults to the local Compose database on 127.0.0.1 port 55432. |
 | `REST_ALLOWED_ORIGINS` | JSON list of exact origins. Defaults to empty. The Compose API permits only the payment simulator. |
-| `LOCAL_REST_CREDENTIALS` | Development-only JSON mapping from organization ID to named credentials. Each has an `origin`, `auth_type` and secret `value`. Defaults to an empty object. |
+| `SOAP_ALLOWED_ORIGINS` | JSON list of exact SOAP origins. Defaults to empty. Compose approves only the ERP simulator. |
+| `LOCAL_REST_CREDENTIALS` | Development-only HTTP credentials for REST and SOAP. JSON mapping from organization ID to named credentials. Each has an `origin`, `auth_type` and secret `value`. Defaults to an empty object. |
 
 Compose credentials are for local development and tests only. Changing
 `DATABASE_URL` changes where Alembic applies migrations. Confirm the target
@@ -274,12 +276,62 @@ connection blocks validation, preview and publication even for an old pin.
 `GET /api/v1/workflows/{id}/versions` lists published versions newest first
 with `limit` and `before` (version number).
 
-This increment supports sequential REST payment lookups using the registered
-`GET /payments/{payment_id}` operation. The mapper supplies the payment ID.
-For previews, use a fixture keyed by step ID for each step that runs. Skipped steps need
-no fixture. The trigger can be `{"type":"manual"}` or
+A workflow can read payments and look up or create ERP purchase orders.
+For previews, supply a fixture keyed by step ID for each read that runs.
+The preview validates the mapped order and builds its XML offline. Omit
+fixtures for writes and skipped steps. The trigger can be `{"type":"manual"}` or
 `{"type":"webhook","event_type":"order.completed"}`. Publication saves
 configuration only.
+
+## Create a purchase order through SOAP
+
+Start the simulators with the Compose API and migrated PostgreSQL database.
+The smoke test creates and retrieves one synthetic order.
+
+```sh
+docker compose up -d --build --wait api payment-rest erp-soap
+docker compose exec -T api python - < tests/smoke_orders.py
+```
+
+1. With the same organization and authentication as the payment walkthrough,
+   create an ERP connection with `POST /api/v1/connections` and
+   `{"name":"Orders","protocol":"soap","base_url":"http://erp-soap:8080"}`.
+   Host Python uses `http://127.0.0.1:18081` and the two allowlists in
+   `.env.example` for both API and worker.
+2. Create a new workflow. Save [the order draft](examples/order-workflow.json)
+   with your payment and ERP connection IDs in place of the zeros and ones.
+   Pin the appropriate revision of each connection.
+3. Preview with [the order fixture](examples/order-preview.json). Verify
+   that the amount is `125.00` and the customer is `A & B`. Publish revision 1.
+4. [Start the worker](#run-the-worker) and [submit a manual run](#manual-run)
+   using a fresh idempotency key and only the fixture's `event` object.
+   Inspect `GET /api/v1/executions/{execution_id}`. The worker verifies the
+   payment ID, paid status, amount and currency before sending an order.
+
+For a recovery test, use a new order ID such as `DROP-001`. The simulator
+commits the order and closes the socket before replying. Expect a write
+with an unknown outcome followed by a successful lookup. Check the counters
+using the same organization ID. A fresh test should show one create, one
+lookup and one saved order. The simulator stores synthetic data in its own
+SQLite file on the `erp_data` volume so it survives restarts. Use a new
+order ID for each independent test. The platform ledger stays in PostgreSQL.
+
+```sh
+curl --fail http://127.0.0.1:18081/stats/DROP-001 -H "X-Organization-ID: $ORGANIZATION_ID"
+```
+
+An ID starting with `REJECT-` returns a definitive business fault. A pending
+payment (`pay-002`) stops the workflow before any ERP request. The simulator
+trusts the organization header for testing and should stay on loopback.
+
+The packaged `orders-v1` WSDL and XSD define SOAP 1.1 document/literal
+`CreatePurchaseOrder` and `GetPurchaseOrder` at `POST /orders`. This contract
+uses USD and two decimal places. It accepts one body, up to 16 KiB, and
+rejects DTDs, external references and unapproved imports. Workflows cannot
+supply XML or contract URLs. A standalone lookup maps only `PurchaseOrderID`
+from `event.order_id`. Its preview fixture includes all four order fields and
+the ERP's `Reference`. This version supports HTTP authentication. WS-Security
+and additional partner contracts remain future work.
 
 ## Run the execution dashboard
 
@@ -314,7 +366,8 @@ tokens are for local development only.
    Switching organizations clears the selection and filters.
 
 The dashboard uses `GET /api/v1/workflows/published` with `limit` and `after`
-to retrieve IDs, names, current versions and trigger types. This requires
+to retrieve IDs, names, current versions, trigger types and the `payment_only`
+flag. Only manual payment-only workflows appear in the run form. This requires
 `operations:read`. The payment form supports the three fields above. Use the
 API for workflows requiring additional input fields.
 
@@ -416,7 +469,7 @@ print(response.status_code, response.json())
 
 After migrating PostgreSQL, run the worker alongside the API. Compose mounts
 the API's input volume read-only in the worker for events over 64 KiB.
-For host Python, use the same storage path, allowed REST origins and connection
+For host Python, use the same storage path, allowed REST and SOAP origins and connection
 credentials as the API. The worker needs no webhook secrets or user tokens.
 
 ```sh
@@ -573,10 +626,11 @@ The consumer acknowledges delivery after the result commits.
 ### Recoverable writes
 
 Migration `0009` adds the business effect ledger and links write attempts to
-it. The execution consumer supports an injected write handler. The integration
-tests use a file-backed fake destination that records every write, including
-duplicates. Published workflows still support only payment reads. The first
-writable connector is planned for Phase 4b.
+it. The SOAP connector uses the approved origin and order endpoint as its
+logical destination. The host and Compose names for the simulator share one
+identity. Connection revisions and duplicate registrations of the same origin
+share proof. A different HTTPS hostname represents a new destination, so
+review the ledger before migrating a partner to a different hostname.
 
 Two events with different submission keys can describe the same order.
 PostgreSQL reserves a single operation key for each organization, logical
@@ -628,11 +682,11 @@ exercise migrations and constraints, then remove that database. They ignore
 the application's `DATABASE_URL`. Run `uv run --locked pytest -m "not integration"`
 for the checks that work without Docker.
 
-To include the worker CLI tests against the local payment simulator as CI does, run
+To include the worker CLI and purchase order tests against both simulators, run
 
 ```sh
-docker compose up -d --build --wait payment-rest
-TEST_PAYMENT_SIMULATOR=1 uv run --locked pytest
+docker compose up -d --build --wait payment-rest erp-soap
+TEST_PAYMENT_SIMULATOR=1 TEST_ERP_SIMULATOR=1 uv run --locked pytest
 ```
 
 ### Frontend and browser checks

@@ -8,6 +8,8 @@ async function signIn(page: Page, subject: string) {
 async function review(page: Page, payment: string) {
   await page.getByRole("button", { name: "Run payment check" }).click();
   const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("option")).toHaveCount(1);
+  await expect(dialog.getByRole("option")).toContainText("Order check");
   await dialog.getByLabel("Payment ID").fill(payment);
   await dialog.getByLabel("Amount in minor units").fill("12500");
   await dialog.getByRole("button", { name: "Review check" }).click();

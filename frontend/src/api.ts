@@ -4,7 +4,13 @@ export type Membership = {
   permissions: string[];
 };
 export type Profile = { display_name: string; memberships: Membership[] };
-export type Workflow = { id: string; name: string; version: number; trigger: "manual" | "webhook" };
+export type Workflow = {
+  id: string;
+  name: string;
+  version: number;
+  payment_only: boolean;
+  trigger: "manual" | "webhook";
+};
 export type Run = {
   id: string;
   workflow_id: string;

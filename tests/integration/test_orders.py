@@ -1,0 +1,202 @@
+import json
+import os
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from httpx import AsyncClient
+from workflow_helpers import (
+    CONNECTIONS,
+    ERP,
+    EXAMPLES,
+    FIRST,
+    ROOT,
+    Sessions,
+    headers,
+    save,
+    setup_orders,
+)
+
+from integrateiq.core.config import Settings
+from integrateiq.infrastructure.local_broker import LocalBroker
+from integrateiq.workers.__main__ import poll
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+live = pytest.mark.skipif(
+    os.getenv("TEST_ERP_SIMULATOR") != "1",
+    reason="requires the Compose payment and ERP simulators",
+)
+
+
+def preview() -> dict[str, Any]:
+    return json.loads((EXAMPLES / "order-preview.json").read_text())
+
+
+async def publish(client: AsyncClient, url: str, draft: dict[str, Any]) -> None:
+    await save(client, url, draft)
+    response = await client.post(url + "/publish", json=FIRST)
+    assert response.status_code == 200, response.text
+
+
+async def submit(client: AsyncClient, url: str, event: dict[str, Any]) -> str:
+    response = await client.post(
+        url + "/executions", headers={"Idempotency-Key": uuid4().hex}, json=event
+    )
+    assert response.status_code == 202, response.text
+    return "/api/v1/executions/" + response.json()["execution_id"]
+
+
+async def tick(sessions: Sessions, settings: Settings, count: int = 1) -> None:
+    for _ in range(count):
+        await poll(sessions, LocalBroker(sessions), settings, once=True)
+
+
+async def stats(order_id: str) -> dict[str, int]:
+    async with AsyncClient(base_url=ERP, trust_env=False) as erp:
+        response = await erp.get(
+            "/stats/" + order_id,
+            headers={"X-Organization-ID": headers()["X-Organization-ID"]},
+        )
+        assert response.status_code == 200
+        return response.json()
+
+
+async def test_preview_and_protocol_pins(
+    client: AsyncClient, app_settings: Settings
+) -> None:
+    url, draft = await setup_orders(client, app_settings)
+    payment, create = draft["definition"]["steps"]
+    soap_id = create["connection_id"]
+    create["connection_id"] = payment["connection_id"]
+    assert (await client.put(url + "/draft", json=draft)).status_code == 422
+    create["connection_id"] = soap_id
+    await publish(client, url, draft)
+    response = await client.post(url + "/dry-run", json=preview())
+    assert response.status_code == 200, response.text
+    assert response.json()[1]["mapped_input"] == {
+        "PurchaseOrderID": "PO-001",
+        "Amount": "125.00",
+        "CurrencyCode": "USD",
+        "CustomerName": "A & B",
+    }
+    catalog = (await client.get(ROOT + "/published")).json()
+    assert (
+        next(item for item in catalog if url.endswith(item["id"]))["payment_only"]
+        is False
+    )
+    for invalid in ["bad id", "x" * 65]:
+        request = preview()
+        request["event"]["order_id"] = invalid
+        failure = await client.post(url + "/dry-run", json=request)
+        assert failure.status_code == 422 and "invalid_order" in failure.text
+
+
+@live
+async def test_response_loss_reconciles_once_and_reuses_proof(
+    client: AsyncClient, sessions: Sessions, app_settings: Settings
+) -> None:
+    url, draft = await setup_orders(client, app_settings)
+    await publish(client, url, draft)
+    order_id = "DROP-" + uuid4().hex
+    event = {**preview()["event"], "order_id": order_id}
+    run = await submit(client, url, event)
+    await tick(sessions, app_settings, 2)
+    assert await stats(order_id) == {"creates": 1, "orders": 1, "lookups": 0}
+    await tick(sessions, app_settings)
+    history = await client.get(run)
+    assert order_id not in history.text and "A & B" not in history.text
+    assert history.json()["status"] == "succeeded", history.text
+    write, verify = history.json()["steps"][1]["attempts"]
+    assert write["kind"] == "write" and write["status"] == "outcome_unknown"
+    assert verify["kind"] == "verify" and verify["http_status"] == 200
+    assert write["trace_id"] != verify["trace_id"]
+    again = await submit(client, url, event)
+    await tick(sessions, app_settings, 2)
+    repeated = (await client.get(again)).json()
+    assert repeated["status"] == "succeeded"
+    assert repeated["steps"][1]["attempts"][0]["kind"] == "reuse"
+    conflict = await submit(client, url, {**event, "customer": {"name": "changed"}})
+    await tick(sessions, app_settings, 2)
+    assert (await client.get(conflict)).json()["failure_code"] == "effect_conflict"
+    assert await stats(order_id) == {"creates": 1, "orders": 1, "lookups": 1}
+
+
+@live
+@pytest.mark.parametrize(
+    ("prefix", "changes", "failure", "creates"),
+    [
+        ("REJECT-", {}, "write_rejected", 1),
+        ("UNPAID-", {"payment_id": "pay-002"}, "payment_not_paid", 0),
+        ("BAD-", {"customer": {"name": "bad\u0001text"}}, "invalid_order", 0),
+    ],
+)
+async def test_invalid_orders_never_applied(
+    client: AsyncClient,
+    sessions: Sessions,
+    app_settings: Settings,
+    prefix: str,
+    changes: dict[str, Any],
+    failure: str,
+    creates: int,
+) -> None:
+    url, draft = await setup_orders(client, app_settings)
+    await publish(client, url, draft)
+    order_id = prefix + uuid4().hex
+    run = await submit(
+        client, url, {**preview()["event"], **changes, "order_id": order_id}
+    )
+    await tick(sessions, app_settings, 2)
+    history = (await client.get(run)).json()
+    assert history["failure_code"] == failure, history
+    assert history["status"] == "failed"
+    if creates:
+        assert history["steps"][1]["attempts"][0]["http_status"] == 500
+    assert await stats(order_id) == {"creates": creates, "orders": 0, "lookups": 0}
+
+
+@live
+async def test_revocation_blocks_recovery_io(
+    client: AsyncClient, sessions: Sessions, app_settings: Settings
+) -> None:
+    url, draft = await setup_orders(client, app_settings)
+    await publish(client, url, draft)
+    order_id = "DROP-" + uuid4().hex
+    run = await submit(client, url, {**preview()["event"], "order_id": order_id})
+    await tick(sessions, app_settings, 2)
+    connection = CONNECTIONS + "/" + draft["definition"]["steps"][1]["connection_id"]
+    disabled = await client.patch(connection, json={**FIRST, "enabled": False})
+    assert disabled.status_code == 200
+    await tick(sessions, app_settings)
+    assert (await client.get(run)).json()["status"] == "outcome_unknown"
+    assert await stats(order_id) == {"creates": 1, "orders": 1, "lookups": 0}
+
+
+@live
+async def test_create_and_explicit_lookup(
+    client: AsyncClient, sessions: Sessions, app_settings: Settings
+) -> None:
+    url, draft = await setup_orders(client, app_settings)
+    await publish(client, url, draft)
+    order_id = "PO-" + uuid4().hex
+    run = await submit(client, url, {**preview()["event"], "order_id": order_id})
+    await tick(sessions, app_settings, 2)
+    assert (await client.get(run)).json()["status"] == "succeeded"
+
+    lookup = draft["definition"]["steps"][1]
+    lookup["id"] = "find_order"
+    lookup["operation"]["action"] = "GetPurchaseOrder"
+    lookup["mapping"] = {
+        "fields": {"PurchaseOrderID": {"from": "event.order_id", "required": True}}
+    }
+    draft["definition"]["steps"] = [lookup]
+    draft.update(FIRST)
+    await save(client, url, draft)
+    response = await client.post(url + "/publish", json={"expected_revision": 2})
+    assert response.status_code == 200
+    run = await submit(client, url, {"order_id": order_id})
+    await tick(sessions, app_settings)
+    assert (await client.get(run)).json()["status"] == "succeeded"
+    assert await stats(order_id) == {"creates": 1, "orders": 1, "lookups": 1}
+    run = await submit(client, url, {"order_id": uuid4().hex})
+    await tick(sessions, app_settings)
+    assert (await client.get(run)).json()["failure_code"] == "order_not_found"

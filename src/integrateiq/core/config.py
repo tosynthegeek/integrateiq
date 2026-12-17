@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     local_auth_tokens: dict[str, SecretStr] = Field(default_factory=dict)
     local_webhook_endpoints: dict[UUID, WebhookEndpoint] = Field(default_factory=dict)
     local_storage_path: Path = Path(".local/storage")
+    soap_allowed_origins: list[str] = Field(default_factory=list)
     rest_allowed_origins: list[str] = Field(default_factory=list)
     local_rest_credentials: dict[UUID, dict[str, RestCredential]] = Field(
         default_factory=dict
@@ -72,6 +73,10 @@ class Settings(BaseSettings):
             or any(not url.startswith("https://") for url in self.rest_allowed_origins)
         ):
             raise ValueError("Local REST settings require development or test")
+        if not local and any(
+            not url.startswith("https://") for url in self.soap_allowed_origins
+        ):
+            raise ValueError("Local SOAP settings require development or test")
         if self.auth_backend == "local_dev":
             tokens = [
                 value.get_secret_value() for value in self.local_auth_tokens.values()

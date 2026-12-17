@@ -6,7 +6,7 @@ import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from integrateiq.connectors import rest
+from integrateiq.connectors import http
 from integrateiq.core.config import RestCredential, Settings
 
 ORG = uuid4()
@@ -32,9 +32,9 @@ def settings(origin: str = ORIGIN) -> Settings:
     ],
 )
 def test_invalid_origins_are_denied_even_if_listed(url: str) -> None:
-    with pytest.raises(rest.TargetDenied):
-        rest.validate_target(
-            rest.RestConfig(name="Example", base_url=url), ORG, settings(url)
+    with pytest.raises(http.TargetDenied):
+        http.validate_target(
+            http.HttpConfig(name="Example", base_url=url), ORG, settings(url)
         )
 
 
@@ -56,9 +56,9 @@ async def test_nonpublic_or_mixed_dns_denied(address: str) -> None:
         patch.object(
             asyncio.get_running_loop(), "getaddrinfo", AsyncMock(return_value=records)
         ),
-        pytest.raises(rest.TargetDenied),
+        pytest.raises(http.TargetDenied),
     ):
-        await rest.resolve(httpx.URL(ORIGIN))
+        await http.resolve(httpx.URL(ORIGIN))
 
 
 @pytest.mark.asyncio
@@ -70,7 +70,7 @@ async def test_pinned_health_request(status: int, reason: str, auth_type: str) -
     credential = RestCredential.model_validate(
         {"origin": ORIGIN, "auth_type": auth_type, "value": "example-secret"}
     )
-    config = rest.RestConfig(
+    config = http.HttpConfig(
         name="Payments",
         base_url=ORIGIN,
         auth_type=credential.auth_type,
@@ -95,14 +95,14 @@ async def test_pinned_health_request(status: int, reason: str, auth_type: str) -
 
     transport = httpx.MockTransport(handle)
     with (
-        patch.object(rest, "resolve", AsyncMock(return_value="8.8.8.8")),
+        patch.object(http, "resolve", AsyncMock(return_value="8.8.8.8")),
         patch.object(
             httpx.AsyncHTTPTransport,
             "handle_async_request",
             transport.handle_async_request,
         ),
     ):
-        result = await rest.health_check(config, ORG, policy)
+        result = await http.health_check(config, ORG, policy)
     assert len(calls) == 1
     assert result.healthy == (status == 200)
     assert result.reason == reason
@@ -111,14 +111,14 @@ async def test_pinned_health_request(status: int, reason: str, auth_type: str) -
 
 @pytest.mark.asyncio
 async def test_deadline_includes_dns() -> None:
-    config = rest.RestConfig(name="Demo", base_url=ORIGIN, timeout_seconds=1)
+    config = http.HttpConfig(name="Demo", base_url=ORIGIN, timeout_seconds=1)
 
     async def stalled(_: httpx.URL) -> str:
         await asyncio.sleep(3)
         raise AssertionError("Deadline did not cancel lookup")
 
-    with patch.object(rest, "resolve", stalled):
-        assert (await rest.health_check(config, ORG, settings())).reason == "timeout"
+    with patch.object(http, "resolve", stalled):
+        assert (await http.health_check(config, ORG, settings())).reason == "timeout"
 
 
 def test_simulator_is_local_only() -> None:
@@ -136,17 +136,17 @@ def test_simulator_is_local_only() -> None:
 @pytest.mark.asyncio
 async def test_policy_is_rechecked_before_dns() -> None:
     policy = settings()
-    config = rest.RestConfig(name="Partner", base_url=ORIGIN)
-    rest.validate_target(config, ORG, policy)
+    config = http.HttpConfig(name="Partner", base_url=ORIGIN)
+    http.validate_target(config, ORG, policy)
     policy.rest_allowed_origins.clear()
-    with patch.object(rest, "resolve") as lookup, pytest.raises(rest.TargetDenied):
-        await rest.health_check(config, ORG, policy)
+    with patch.object(http, "resolve") as lookup, pytest.raises(http.TargetDenied):
+        await http.health_check(config, ORG, policy)
     lookup.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_unreachable_does_not_leak_internal_details() -> None:
-    config = rest.RestConfig(name="Partner", base_url=ORIGIN)
-    with patch.object(rest, "resolve", side_effect=OSError("private failure details")):
-        result = await rest.health_check(config, ORG, settings())
+    config = http.HttpConfig(name="Partner", base_url=ORIGIN)
+    with patch.object(http, "resolve", side_effect=OSError("private failure details")):
+        result = await http.health_check(config, ORG, settings())
     assert result.model_dump() == {"healthy": False, "reason": "unreachable"}

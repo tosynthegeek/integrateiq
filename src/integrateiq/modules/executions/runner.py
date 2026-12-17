@@ -1,4 +1,4 @@
-"""Run one pinned, read-only workflow step per dispatch."""
+"""Run one pinned workflow step per dispatch."""
 
 import asyncio
 from dataclasses import replace
@@ -10,14 +10,14 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from integrateiq.connectors import rest
+from integrateiq.connectors import http, rest
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure.payloads import read_input
 from integrateiq.modules.connections.service import (
     MissingConnection,
-    enabled_rest_revision,
+    enabled_http_revision,
 )
-from integrateiq.modules.executions import progress, service
+from integrateiq.modules.executions import orders, progress, service
 from integrateiq.modules.executions.models import StepExecution, TriggerEvent
 from integrateiq.modules.executions.progress import StepResult
 from integrateiq.modules.executions.service import Claim, Outcome, Result
@@ -29,7 +29,11 @@ from integrateiq.modules.workflows.payment import (
     prepare_payment,
     verify_payment,
 )
-from integrateiq.modules.workflows.schemas import Definition, PaymentOutput
+from integrateiq.modules.workflows.schemas import (
+    Definition,
+    PaymentOutput,
+    SoapOperation,
+)
 
 log = structlog.get_logger()
 
@@ -55,9 +59,6 @@ async def _event(receipt: TriggerEvent, settings: Settings) -> dict[str, Any]:
 async def execute(
     sessions: async_sessionmaker[AsyncSession], settings: Settings, claim: Claim
 ) -> Result:
-    if claim.verification_key:
-        # No writable connector is registered in the payment-only workflow yet.
-        return Result(Outcome.UNKNOWN, error_code="verification_unavailable")
     msg = claim.message
     tenant = msg.organization_id
     async with sessions() as session:
@@ -97,6 +98,12 @@ async def execute(
         if evidence.position == len(definition.steps)
         else Outcome.CONTINUE
     )
+    if isinstance(step.operation, SoapOperation):
+        return await orders.execute(
+            sessions, settings, claim, step, evidence, success, event, outputs
+        )
+    if claim.verification_key:
+        return Result(Outcome.UNKNOWN, error_code="verification_unavailable")
     try:
         payment = prepare_payment(step, event, outputs)
     except MappingError as error:
@@ -106,14 +113,19 @@ async def execute(
 
     try:
         async with sessions.begin() as session:
-            config = await enabled_rest_revision(
-                session, tenant, step.connection_id, step.connection_revision, settings
+            config = await enabled_http_revision(
+                session,
+                tenant,
+                step.connection_id,
+                step.connection_revision,
+                settings,
+                "rest",
             )
             run, now = await service.owned(session, claim)
             intent = await progress.begin(
                 session, run, evidence, now, definition.retry_policy.max_attempts
             )
-    except MissingConnection, rest.TargetDenied, ValidationError:
+    except MissingConnection, http.TargetDenied, ValidationError:
         return Result(
             Outcome.FAILED, error_code="connection_unavailable", step=evidence
         )
@@ -135,7 +147,7 @@ async def execute(
             response = await rest.get_payment(
                 config, tenant, settings, payment.payment_id, trace_id
             )
-    except rest.TargetDenied:
+    except http.TargetDenied:
         return Result(Outcome.FAILED, error_code="target_denied", step=evidence)
     except TimeoutError:
         return Result(Outcome.FAILED, error_code="deadline_exceeded", step=evidence)

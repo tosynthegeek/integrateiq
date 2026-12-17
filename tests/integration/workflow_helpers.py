@@ -7,10 +7,13 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from integrateiq.core.config import Settings
 from integrateiq.infrastructure.broker import Message
 from integrateiq.modules.executions.models import Outbox
 from integrateiq.modules.identity.seed import demo_id
 
+ERP = "http://127.0.0.1:18081"
+CONNECTIONS = "/api/v1/connections"
 ROOT = "/api/v1/workflows"
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 FIRST = {"expected_revision": 1}
@@ -27,19 +30,37 @@ def fixture() -> dict[str, Any]:
     return json.loads((EXAMPLES / "payment-preview.json").read_text())
 
 
-async def setup_draft(client: AsyncClient) -> tuple[str, dict[str, Any]]:
+async def setup_draft(
+    client: AsyncClient, *, name: str = "Order check"
+) -> tuple[str, dict[str, Any]]:
     client.headers.update(headers())
     connection = await client.post(
-        "/api/v1/connections",
+        CONNECTIONS,
         json={"name": "Payments", "base_url": "http://127.0.0.1:18080"},
     )
     assert connection.status_code == 201
-    workflow = await client.post(ROOT, json={"name": "Order check"})
+    workflow = await client.post(ROOT, json={"name": name})
     assert workflow.status_code == 201
     assert workflow.json()["draft_revision"] == 0
     draft = json.loads((EXAMPLES / "payment-workflow.json").read_text())
     draft["definition"]["steps"][0]["connection_id"] = connection.json()["id"]
     return ROOT + "/" + workflow.json()["id"], draft
+
+
+async def setup_orders(
+    client: AsyncClient, settings: Settings
+) -> tuple[str, dict[str, Any]]:
+    settings.soap_allowed_origins = [ERP]
+    url, payment = await setup_draft(client, name="Create purchase order")
+    draft = json.loads((EXAMPLES / "order-workflow.json").read_text())
+    connection = await client.post(
+        CONNECTIONS, json={"name": "Orders", "protocol": "soap", "base_url": ERP}
+    )
+    assert connection.status_code == 201, connection.text
+    steps = draft["definition"]["steps"]
+    steps[0]["connection_id"] = payment["definition"]["steps"][0]["connection_id"]
+    steps[1]["connection_id"] = connection.json()["id"]
+    return url, draft
 
 
 async def save(client: AsyncClient, url: str, draft: dict[str, Any]) -> None:
