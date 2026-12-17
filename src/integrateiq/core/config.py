@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Literal, Self
 from uuid import UUID
 
@@ -21,6 +22,12 @@ class RestCredential(BaseModel):
         return value
 
 
+class WebhookEndpoint(BaseModel):
+    organization_id: UUID
+    workflow_id: UUID
+    secret: SecretStr = Field(min_length=32)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", hide_input_in_errors=True
@@ -30,6 +37,8 @@ class Settings(BaseSettings):
     app_debug: bool = False
     auth_backend: Literal["disabled", "local_dev"] = "disabled"
     local_auth_tokens: dict[str, SecretStr] = Field(default_factory=dict)
+    local_webhook_endpoints: dict[UUID, WebhookEndpoint] = Field(default_factory=dict)
+    local_storage_path: Path = Path(".local/storage")
     rest_allowed_origins: list[str] = Field(default_factory=list)
     local_rest_credentials: dict[UUID, dict[str, RestCredential]] = Field(
         default_factory=dict
@@ -45,6 +54,8 @@ class Settings(BaseSettings):
             raise ValueError("APP_DEBUG is allowed only in development and test")
         if not local and (self.auth_backend == "local_dev" or self.local_auth_tokens):
             raise ValueError("Local authentication requires development or test")
+        if not local and self.local_webhook_endpoints:
+            raise ValueError("Local webhooks require development or test")
         if not local and (
             self.local_rest_credentials
             or any(not url.startswith("https://") for url in self.rest_allowed_origins)

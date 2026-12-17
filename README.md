@@ -3,8 +3,9 @@
 IntegrateIQ is a multi-tenant integration and workflow orchestration project.
 The current increment provides a FastAPI application, PostgreSQL storage,
 local authentication, organization-scoped permissions, an audit trail,
-versioned REST connections, a declarative mapping engine and workflow
-drafts with fixture previews and immutable publication.
+versioned REST connections, a declarative mapping engine, workflow drafts
+with fixture previews and immutable publication, and durable submission
+through manual requests and signed webhooks.
 Production identity integration is planned for a later phase.
 
 ## Run with Docker Compose
@@ -50,9 +51,9 @@ curl --fail http://127.0.0.1:8000/health/ready
 ```
 
 Liveness checks whether the API responds. Readiness checks that PostgreSQL
-can query identity, audit, connection and workflow tables within two seconds.
-It returns HTTP 503
-if the database is unreachable or the required tables are missing. The API
+can query identity, audit, connection, workflow and submission tables within
+two seconds. It returns HTTP 503 if the database is unreachable or the
+required tables are missing. The API
 does not apply migrations on startup.
 
 Stop the API with Ctrl+C. Use `docker compose stop postgres` to stop the
@@ -69,6 +70,8 @@ Environment variables take precedence over the file.
 | `APP_DEBUG` | Defaults to false. Allowed only in development and test. |
 | `AUTH_BACKEND` | Defaults to `disabled`, so protected routes reject all credentials. Use `local_dev` only in development or test. |
 | `LOCAL_AUTH_TOKENS` | JSON object mapping synthetic user subjects to distinct bearer tokens. Defaults to an empty object. |
+| `LOCAL_WEBHOOK_ENDPOINTS` | Local endpoint registrations keyed by UUID. Defaults to an empty object. Each binds one organization, workflow and signing secret. |
+| `LOCAL_STORAGE_PATH` | Directory for large inputs. Defaults to `.local/storage` for host Python. Compose uses the `input_data` volume at `/app/.local/storage`. |
 | `DATABASE_URL` | SQLAlchemy `postgresql+asyncpg` URL for the API and Alembic. Defaults to the local Compose database on 127.0.0.1 port 55432. |
 | `REST_ALLOWED_ORIGINS` | JSON list of exact origins. Defaults to empty. The Compose API permits only the payment simulator. |
 | `LOCAL_REST_CREDENTIALS` | Development-only JSON mapping from organization ID to named credentials. Each has an `origin`, `auth_type` and secret `value`. Defaults to an empty object. |
@@ -269,7 +272,90 @@ This increment supports sequential REST payment lookups using the registered
 Use a fixture keyed by step ID for each step that runs. Skipped steps need
 no fixture. The trigger can be `{"type":"manual"}` or
 `{"type":"webhook","event_type":"order.completed"}`. Publication saves
-configuration only. Trigger ingestion and live execution are planned for Phase 3.
+configuration only.
+
+## Submit a workflow
+
+Both routes return HTTP 202 with `execution_id`, `status` and the pinned
+`workflow_version` after PostgreSQL commits the receipt, pending execution
+and outbox entry together. Dispatch and payment verification come later
+in Phase 3. Accepted executions remain pending for now.
+
+### Manual run
+
+Publish the manual example above. Supply the organization and workflow IDs
+as shell variables. Admins and operators can submit the event directly.
+
+```sh
+curl -i "http://127.0.0.1:8000/api/v1/workflows/$WORKFLOW_ID/executions" \
+  -H "Authorization: Bearer demo-sam" \
+  -H "X-Organization-ID: $ORGANIZATION_ID" \
+  -H "Idempotency-Key: order-42" \
+  -H "Content-Type: application/json" \
+  -d '{"payment_id":"pay-001","total_minor":12500,"currency":"USD"}'
+```
+
+### Local signed webhook
+
+Publish a workflow with `{"type":"webhook","event_type":"order.completed"}`.
+In the ignored `.env`, replace the placeholders below with a new endpoint
+UUID, the owning organization and workflow UUIDs, and a unique random
+secret of at least 32 characters. Keep the endpoint ID stable across
+publications and secret rotation. Restart the API after changing registrations.
+Webhook authentication works independently of local user tokens.
+
+```dotenv
+LOCAL_WEBHOOK_ENDPOINTS='{"<endpoint-uuid>":{"organization_id":"<org-uuid>","workflow_id":"<workflow-uuid>","secret":"<random-secret>"}}'
+```
+
+Run this example from the repository root using `uv run --locked python`.
+The signing input is the lowercase hyphenated endpoint UUID, a dot, the
+Unix timestamp in seconds, another dot and the exact body bytes. The API
+checks the timestamp within five minutes and verifies HMAC-SHA256 before
+parsing JSON. Sign each retry again with the same event ID.
+
+```python
+import hmac
+import json
+import time
+import httpx
+from integrateiq.core.config import Settings
+
+endpoint, registration = next(iter(Settings().local_webhook_endpoints.items()))
+secret = registration.secret.get_secret_value().encode()
+body = json.dumps({
+    "id": "evt-42", "type": "order.completed",
+    "data": {"payment_id": "pay-001", "total_minor": 12500, "currency": "USD"},
+}).encode()
+timestamp = str(int(time.time()))
+signed = f"{endpoint}.{timestamp}.".encode() + body
+signature = hmac.new(secret, signed, "sha256").hexdigest()
+response = httpx.post(
+    f"http://127.0.0.1:8000/webhooks/v1/{endpoint}", content=body,
+    headers={"Content-Type": "application/json", "X-Webhook-Timestamp": timestamp,
+             "X-Webhook-Signature": f"sha256={signature}"},
+)
+print(response.status_code, response.json())
+```
+
+### Retry and storage rules
+
+- Use 1–128 ASCII letters, digits, underscores, dots, colons or hyphens for
+  the manual key or webhook event ID. Each key belongs to one organization
+  and one trigger (manual workflow or webhook endpoint). Retry with the
+  same key after a timeout or 503. An identical event returns its original
+  execution even after republication. Changed input or event type returns 409.
+  JSON property order and whitespace do not affect matching.
+- Send a UTF-8 JSON object up to 1 MiB with unique keys and at most 32
+  nested containers. Use integer numbers or decimal strings. The event
+  must satisfy the published source schemas. Use synthetic data only.
+- The receipt stores the normalized event's SHA-256 digest and size.
+  Events up to 64 KiB stay in PostgreSQL. Larger events use a tenant-specific
+  file, written once and verified before commit. Preserve the storage
+  directory alongside the database. Host Python and Compose have separate
+  storage by default. A failed commit can leave an unreferenced file.
+  Automatic cleanup is pending because a lost commit response can also
+  mean the transaction succeeded.
 
 ## Verify changes
 

@@ -17,6 +17,7 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("AUTH_BACKEND", raising=False)
     monkeypatch.delenv("LOCAL_AUTH_TOKENS", raising=False)
+    monkeypatch.delenv("LOCAL_WEBHOOK_ENDPOINTS", raising=False)
 
 
 def test_defaults_boot_without_external_services() -> None:

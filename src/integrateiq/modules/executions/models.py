@@ -1,0 +1,136 @@
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from integrateiq.infrastructure.database import Base
+
+
+class TriggerEvent(Base):
+    __tablename__ = "trigger_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id",
+            "kind",
+            "trigger_id",
+            "event_key",
+            name="uq_trigger_receipt",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "actor_id"],
+            ["memberships.organization_id", "memberships.user_id"],
+            name="fk_trigger_actor",
+        ),
+        CheckConstraint(
+            "(kind = 'manual' AND actor_id IS NOT NULL AND event_type IS NULL) OR "
+            "(kind = 'webhook' AND actor_id IS NULL AND event_type IS NOT NULL)",
+            name="ck_trigger_source",
+        ),
+        CheckConstraint(
+            "(input_bytes IS NULL) <> (object_id IS NULL) AND input_size > 0 "
+            "AND octet_length(input_hash) = 32 "
+            "AND (input_bytes IS NULL OR octet_length(input_bytes) = input_size)",
+            name="ck_trigger_input",
+        ),
+    )
+
+    organization_id: Mapped[UUID] = mapped_column(
+        ForeignKey("organizations.id"), primary_key=True
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    trigger_id: Mapped[UUID]
+    event_key: Mapped[str]
+    event_type: Mapped[str | None]
+    actor_id: Mapped[UUID | None]
+    correlation_id: Mapped[UUID]
+    input_hash: Mapped[bytes]
+    input_size: Mapped[int]
+    input_bytes: Mapped[bytes | None]
+    object_id: Mapped[UUID | None]
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Execution(Base):
+    __tablename__ = "executions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "trigger_event_id"],
+            ["trigger_events.organization_id", "trigger_events.id"],
+            name="fk_execution_receipt",
+        ),
+        UniqueConstraint(
+            "organization_id", "trigger_event_id", name="uq_execution_receipt"
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "workflow_id", "workflow_version"],
+            [
+                "workflow_versions.organization_id",
+                "workflow_versions.workflow_id",
+                "workflow_versions.version",
+            ],
+            name="fk_execution_version",
+        ),
+        CheckConstraint("generation > 0", name="ck_execution_generation"),
+        CheckConstraint("status IN ('pending')", name="ck_execution_status"),
+    )
+
+    organization_id: Mapped[UUID] = mapped_column(primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    trigger_event_id: Mapped[UUID]
+    workflow_id: Mapped[UUID]
+    workflow_version: Mapped[int]
+    status: Mapped[str] = mapped_column(default="pending")
+    generation: Mapped[int] = mapped_column(default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Outbox(Base):
+    __tablename__ = "outbox"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "execution_id"],
+            ["executions.organization_id", "executions.id"],
+            name="fk_outbox_execution",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "execution_id",
+            "generation",
+            "message_type",
+            name="uq_outbox_dispatch",
+        ),
+        CheckConstraint("generation > 0 AND attempts >= 0", name="ck_outbox_counts"),
+        Index(
+            "ix_outbox_due",
+            "due_at",
+            "id",
+            postgresql_where=text("published_at IS NULL"),
+        ),
+    )
+
+    organization_id: Mapped[UUID] = mapped_column(primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    execution_id: Mapped[UUID]
+    generation: Mapped[int]
+    message_type: Mapped[str]
+    due_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    claim_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(default=0)

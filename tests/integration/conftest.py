@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from uuid import uuid4
 
 import asyncpg
@@ -40,6 +41,7 @@ def empty_database() -> Iterator[Settings]:
             env.setenv("AUTH_BACKEND", "disabled")
             env.setenv("LOCAL_AUTH_TOKENS", "{}")
             env.setenv("APP_DEBUG", "false")
+            env.setenv("LOCAL_WEBHOOK_ENDPOINTS", "{}")
             yield Settings()
     finally:
         asyncio.run(administer(f'DROP DATABASE "{name}"'))
@@ -68,13 +70,10 @@ async def session(migrated_database: Settings) -> AsyncIterator[AsyncSession]:
         await engine.dispose()
 
 
-@pytest_asyncio.fixture
-async def client(
-    migrated_database: Settings, session: AsyncSession
-) -> AsyncIterator[AsyncClient]:
-    await seed(session)
-    await session.commit()
-    settings = Settings(
+@pytest.fixture
+def app_settings(migrated_database: Settings, tmp_path: Path) -> Settings:
+    return Settings(
+        local_storage_path=tmp_path,
         app_env="test",
         database_url=migrated_database.database_url,
         auth_backend="local_dev",
@@ -93,7 +92,15 @@ async def client(
             for name in ("alex", "sam", "tay", "unseeded")
         },
     )
-    app = create_app(settings)
+
+
+@pytest_asyncio.fixture
+async def client(
+    app_settings: Settings, session: AsyncSession
+) -> AsyncIterator[AsyncClient]:
+    await seed(session)
+    await session.commit()
+    app = create_app(app_settings)
     async with (
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app=app), base_url="http://local") as http,
