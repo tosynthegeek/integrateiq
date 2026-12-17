@@ -38,7 +38,7 @@ async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
                     "SELECT 1 FROM workflows UNION ALL "
                     "SELECT 1 FROM workflow_versions UNION ALL "
                     "SELECT 1 FROM trigger_events UNION ALL "
-                    "SELECT 1 FROM executions UNION ALL "
+                    "SELECT fencing_token FROM executions UNION ALL "
                     "SELECT 1 FROM outbox UNION ALL "
                     "SELECT 1 FROM local_jobs LIMIT 0"
                 )

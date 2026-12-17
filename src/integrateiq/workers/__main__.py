@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure.database import create_engine
 from integrateiq.infrastructure.local_broker import LocalBroker
+from integrateiq.modules.executions.service import recover
 from integrateiq.workers.publisher import publish_next
 
 log = structlog.get_logger()
@@ -22,9 +23,17 @@ async def run(settings: Settings, *, once: bool) -> None:
     engine = create_engine(settings)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     broker = LocalBroker(sessions)
+    loop = asyncio.get_running_loop()
+    next_sweep = 0.0
     try:
         while True:
             try:
+                if loop.time() >= next_sweep:
+                    async with sessions.begin() as session:
+                        recovered = await recover(session)
+                    if recovered:
+                        log.info("executions.recovered", count=recovered)
+                    next_sweep = loop.time() + 5
                 published = await publish_next(sessions, broker)
             except (
                 OSError,
@@ -33,7 +42,7 @@ async def run(settings: Settings, *, once: bool) -> None:
                 asyncpg.InterfaceError,
                 ValueError,
             ):
-                log.error("outbox.publish_failed")
+                log.error("worker.poll_failed")
                 if once:
                     raise SystemExit(1) from None
                 await asyncio.sleep(1)
@@ -51,7 +60,9 @@ async def run(settings: Settings, *, once: bool) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--once", action="store_true", help="Publish at most one due message"
+        "--once",
+        action="store_true",
+        help="Sweep once and publish at most one due message",
     )
     args = parser.parse_args()
     asyncio.run(run(Settings(), once=args.once))

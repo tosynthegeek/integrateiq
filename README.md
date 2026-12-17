@@ -6,7 +6,8 @@ local authentication, organization-scoped permissions, an audit trail,
 versioned REST connections, a declarative mapping engine, workflow drafts
 with fixture previews and immutable publication, and durable submission
 through manual requests and signed webhooks. A separate worker publishes
-pending work to a durable local PostgreSQL queue.
+pending work to a durable local PostgreSQL queue and sweeps for interrupted
+executions.
 Production identity integration is planned for a later phase.
 
 ## Run with Docker Compose
@@ -378,7 +379,7 @@ docker compose stop worker
 ```
 
 For host Python use `uv run --locked python -m integrateiq.workers`.
-Add `--once` for a single poll, or run this one-shot Compose command
+Add `--once` for one recovery sweep and one poll, or use this Compose command
 with the continuous worker stopped.
 
 ```sh
@@ -409,9 +410,37 @@ SQL
   job becomes available again on expiry. Expired tokens cannot settle work.
   The next receive after ten expired deliveries moves the job to dead letter.
   Delivery counts are independent of publication attempts and workflow retries.
-- This worker currently publishes only. New jobs show a delivery count of
-  zero until a consumer leases them. The local queue is for development
-  and tests. Azure Service Bus is planned for Phase 3d.
+- The CLI runs the publisher and recovery sweep. The execution consumer
+  currently runs with test handlers. New jobs stay pending until a handler
+  is connected. Azure Service Bus is planned for Phase 3d and live payment
+  verification for Phase 3e.
+
+## Execution ownership and recovery
+
+PostgreSQL controls which worker can save an execution result. The consumer
+checks the organization, execution, outbox message and generation before
+claiming the execution. Each successful claim increments a fencing token.
+Only a worker with the current owner ID, token, generation and an unexpired
+lease can renew or save progress. Handlers run outside database transactions.
+The consumer acknowledges delivery after the result commits.
+
+- The execution lease lasts up to 30 seconds. During long operations the
+  consumer renews both the delivery and execution leases every 10 seconds.
+  Losing a renewal cancels the handler. The execution deadline is one hour
+  from the first claim and survives recovery.
+- Only an explicitly safe retry creates a delayed continuation. The pinned
+  workflow's `retry_policy` bounds attempts and exponential backoff. Optional
+  jitter picks the upper half of the capped delay. A provider's retry delay
+  sets a minimum. A retry beyond the deadline fails the run. The retry time
+  and next generation's outbox message commit together.
+- Every five seconds the worker checks up to 100 eligible rows, skipping
+  locked executions. An expired read lease returns to pending with a fresh
+  generation. The sweep also repairs missing due retry messages and ends
+  runs that have reached their deadline. It leaves unknown outcomes for
+  review. Automatic recovery currently covers read-only operations.
+- Migration `0007` preserves pending executions. Downgrading to `0006`
+  requires a database where no execution has been claimed, since that
+  schema cannot preserve fencing history.
 
 ## Verify changes
 

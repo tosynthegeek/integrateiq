@@ -12,7 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure import payloads
-from integrateiq.modules.executions.models import Execution, Outbox, TriggerEvent
+from integrateiq.modules.executions.models import Execution, TriggerEvent
+from integrateiq.modules.executions.service import dispatch
 from integrateiq.modules.identity.models import Organization
 from integrateiq.modules.mapping.contracts import MappingError, validate_record
 from integrateiq.modules.triggers.inputs import encode
@@ -152,13 +153,6 @@ async def accept(
     )
     session.add(execution)
     await session.flush()
-    session.add(
-        Outbox(
-            organization_id=tenant,
-            execution_id=execution.id,
-            generation=execution.generation,
-            message_type="execution.requested",
-        )
-    )
+    dispatch(session, execution, execution.created_at)
     await session.flush()
     return execution

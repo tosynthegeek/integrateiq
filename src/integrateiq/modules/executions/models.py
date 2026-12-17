@@ -84,7 +84,38 @@ class Execution(Base):
             name="fk_execution_version",
         ),
         CheckConstraint("generation > 0", name="ck_execution_generation"),
-        CheckConstraint("status IN ('pending')", name="ck_execution_status"),
+        CheckConstraint(
+            "status IN ('pending', 'running', 'retry_wait', 'succeeded', "
+            "'failed', 'outcome_unknown')",
+            name="ck_execution_status",
+        ),
+        CheckConstraint(
+            "(status = 'running') = (lease_owner IS NOT NULL) AND "
+            "(status = 'running') = (lease_expires_at IS NOT NULL) AND "
+            "(status <> 'running' OR (deadline_at IS NOT NULL AND "
+            "lease_expires_at <= deadline_at))",
+            name="ck_execution_lease",
+        ),
+        CheckConstraint(
+            "(status = 'retry_wait') = (next_attempt_at IS NOT NULL) AND "
+            "retry_count >= 0 AND fencing_token >= 0",
+            name="ck_execution_retry",
+        ),
+        Index(
+            "ix_execution_expiry",
+            "lease_expires_at",
+            postgresql_where=text("lease_expires_at IS NOT NULL"),
+        ),
+        Index(
+            "ix_execution_retry",
+            "next_attempt_at",
+            postgresql_where=text("next_attempt_at IS NOT NULL"),
+        ),
+        Index(
+            "ix_execution_deadline",
+            "deadline_at",
+            postgresql_where=text("status IN ('pending', 'retry_wait')"),
+        ),
     )
 
     organization_id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -94,6 +125,13 @@ class Execution(Base):
     workflow_version: Mapped[int]
     status: Mapped[str] = mapped_column(default="pending")
     generation: Mapped[int] = mapped_column(default=1)
+    fencing_token: Mapped[int] = mapped_column(server_default="0")
+    lease_owner: Mapped[UUID | None]
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retry_count: Mapped[int] = mapped_column(server_default="0")
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failure_code: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

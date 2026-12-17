@@ -1,9 +1,14 @@
 import json
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from httpx import AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from integrateiq.infrastructure.broker import Message
+from integrateiq.modules.executions.models import Outbox
 from integrateiq.modules.identity.seed import demo_id
 
 ROOT = "/api/v1/workflows"
@@ -41,3 +46,42 @@ async def save(client: AsyncClient, url: str, draft: dict[str, Any]) -> None:
     response = await client.put(url + "/draft", json=draft)
     assert response.status_code == 200, response.text
     assert response.json()["draft_revision"] == draft["expected_revision"] + 1
+
+
+type Sessions = async_sessionmaker[AsyncSession]
+
+
+async def submit(
+    client: AsyncClient, sessions: Sessions, *, max_attempts: int = 3
+) -> Message:
+    url, draft = await setup_draft(client)
+    draft["definition"]["retry_policy"] = {
+        "max_attempts": max_attempts,
+        "jitter": False,
+    }
+    await save(client, url, draft)
+    assert (await client.post(url + "/publish", json=FIRST)).status_code == 200
+    response = await client.post(
+        url + "/executions",
+        headers={"Idempotency-Key": "order-42"},
+        json=fixture()["event"],
+    )
+    assert response.status_code == 202
+    execution_id = UUID(response.json()["execution_id"])
+    async with sessions() as db:
+        row = (
+            await db.scalars(
+                select(Outbox).where(
+                    Outbox.organization_id == demo_id("north"),
+                    Outbox.execution_id == execution_id,
+                )
+            )
+        ).one()
+        return Message(
+            row.organization_id,
+            row.id,
+            execution_id,
+            1,
+            "execution.requested",
+            row.due_at,
+        )

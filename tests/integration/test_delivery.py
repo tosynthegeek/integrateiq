@@ -1,18 +1,15 @@
 import asyncio
 import sys
-from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
-import pytest_asyncio
 from httpx import AsyncClient
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from workflow_helpers import FIRST, fixture, save, setup_draft
+from workflow_helpers import Sessions, submit
 
 from integrateiq.infrastructure.broker import DeadLetterReason, LeaseLost, Message
 from integrateiq.infrastructure.local_broker import LocalBroker, LocalJob
@@ -21,47 +18,6 @@ from integrateiq.modules.identity.seed import demo_id
 from integrateiq.workers.publisher import claim_next, mark_published, publish_next
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
-type Sessions = async_sessionmaker[AsyncSession]
-
-
-@pytest_asyncio.fixture
-async def sessions(session: AsyncSession) -> AsyncIterator[Sessions]:
-    # This module owns a disposable database. Each test polls its entire queue.
-    factory = async_sessionmaker(session.bind)
-    yield factory
-    async with factory.begin() as db:
-        await db.execute(delete(LocalJob))
-        await db.execute(delete(Outbox))
-
-
-async def submit(client: AsyncClient, sessions: Sessions) -> Message:
-    url, draft = await setup_draft(client)
-    await save(client, url, draft)
-    assert (await client.post(url + "/publish", json=FIRST)).status_code == 200
-    response = await client.post(
-        url + "/executions",
-        headers={"Idempotency-Key": "order-42"},
-        json=fixture()["event"],
-    )
-    assert response.status_code == 202
-    execution_id = UUID(response.json()["execution_id"])
-    async with sessions() as db:
-        row = (
-            await db.scalars(
-                select(Outbox).where(
-                    Outbox.organization_id == demo_id("north"),
-                    Outbox.execution_id == execution_id,
-                )
-            )
-        ).one()
-        return Message(
-            row.organization_id,
-            row.id,
-            execution_id,
-            1,
-            "execution.requested",
-            row.due_at,
-        )
 
 
 async def expire_claim(sessions: Sessions, message: Message) -> None:
