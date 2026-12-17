@@ -307,3 +307,39 @@ async def test_independent_workflows_do_not_lock_whole_tenant(
     assert len(summary) == 1 and "draft" not in summary[0]
     page = (await client.get(ROOT + "?after=" + summary[0]["id"])).json()
     assert page and all(item["id"] > summary[0]["id"] for item in page)
+
+
+async def test_published_catalog_is_scoped_and_omits_drafts(
+    client: AsyncClient,
+) -> None:
+    url, draft = await setup_draft(client)
+    await save(client, url, draft)
+    catalog = ROOT + "/published"
+    workflow_id = url.split("/")[-1]
+    assert not any(w["id"] == workflow_id for w in (await client.get(catalog)).json())
+    assert (await client.post(url + "/publish", json=FIRST)).status_code == 200
+    draft.update(FIRST)
+    draft["definition"]["trigger"] = {"type": "webhook", "event_type": "changed"}
+    await save(client, url, draft)
+    client.headers.update(headers("sam"))
+    assert (await client.get(url)).status_code == 403
+    expected = {
+        "id": workflow_id,
+        "name": "Order check",
+        "trigger": "manual",
+        "version": 1,
+    }
+    assert expected in (await client.get(catalog)).json()
+    client.headers.update(headers())
+    await client.post(url + "/publish", json={"expected_revision": 2})
+    rows = (await client.get(catalog)).json()
+    assert {**expected, "trigger": "webhook", "version": 2} in rows
+    assert expected not in rows
+    assert (await client.get(catalog, params={"limit": 1})).json() == rows[:1]
+    assert (await client.get(catalog, params={"after": rows[0]["id"]})).json() == rows[
+        1:
+    ]
+    client.headers.update(headers("alex", "south"))
+    assert not any(w["id"] == workflow_id for w in (await client.get(catalog)).json())
+    client.headers.clear()
+    assert (await client.get(catalog)).status_code == 401

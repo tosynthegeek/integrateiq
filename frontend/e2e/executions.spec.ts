@@ -1,0 +1,103 @@
+import { expect, type Page, test } from "@playwright/test";
+
+async function signIn(page: Page, subject: string) {
+  await page.goto("/");
+  await page.getByLabel("Local access token").fill(`test-secret-${subject}`);
+  await page.getByRole("button", { name: "Sign in" }).click();
+}
+async function review(page: Page, payment: string) {
+  await page.getByRole("button", { name: "Run payment check" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Payment ID").fill(payment);
+  await dialog.getByLabel("Amount in minor units").fill("12500");
+  await dialog.getByRole("button", { name: "Review check" }).click();
+  await expect(dialog).toContainText(payment);
+  await expect(dialog).toContainText("12500 USD");
+}
+
+test("operator confirms a check, safely retries a lost reply and inspects sanitized attempts", async ({
+  page,
+}) => {
+  await signIn(page, "bad");
+  await expect(page.getByRole("alert")).toContainText("token");
+  await signIn(page, "sam");
+  const history = page.getByRole("region", { name: "Execution history" });
+  const detail = page.getByRole("region", { name: "Execution details" });
+  await expect(history).toContainText("No executions yet");
+  const keys: string[] = [];
+  await page.route("**/workflows/*/executions", async (route) => {
+    expect(route.request().headers()["expected-version"]).toBe("1");
+    keys.push(route.request().headers()["idempotency-key"]);
+    if (keys.length === 1) {
+      const accepted = await route.fetch();
+      expect(accepted.status()).toBe(202);
+      await route.abort();
+    } else await route.continue();
+  });
+  await review(page, "pay-001");
+  expect(keys).toHaveLength(0);
+  await page.getByText("Confirm and run").click();
+  await page.getByText("Retry submission").click();
+  await expect(detail).toContainText("Succeeded");
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  await expect(detail).toContainText("Attempt 1");
+  await expect(detail).toContainText("HTTP 200");
+  await expect(detail).toContainText("Trace ID");
+  await expect(history.locator(".run")).toHaveCount(1);
+  await review(page, "pay-002");
+  await page.getByText("Confirm and run").click();
+  await expect(detail).toContainText("Payment not paid");
+  expect(await history.locator('[aria-pressed="true"]').textContent()).toContain("Failed");
+  await expect(history.locator(".run")).toHaveCount(2);
+  expect(keys[2]).not.toBe(keys[0]);
+  await expect(page.locator("body")).not.toContainText(
+    /pay-00|12500|test-secret|input_bytes|fencing_token/,
+  );
+  await page.screenshot({ path: "test-results/desktop.png", fullPage: true });
+  await page.getByLabel("Status filter").selectOption("succeeded");
+  await expect(history.locator(".run")).toHaveCount(1);
+  await expect(detail).toContainText("Succeeded");
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByLabel("Local access token")).toHaveValue("");
+  expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+});
+
+test("a membership switch clears tenant data and hides the run action on mobile", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await signIn(page, "alex");
+  const org = page.getByLabel("Organization");
+  await org.selectOption({ label: "North Store" });
+  await expect(page.getByRole("button", { name: "Run payment check" })).toBeEnabled();
+  await review(page, "pay-001");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByLabel("Workflow filter")).toContainText("Order check");
+  await page.screenshot({ path: "test-results/mobile.png", fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await org.selectOption({ label: "South Store" });
+  await expect(page.getByText("View only")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run payment check" })).toHaveCount(0);
+  await expect(page.getByText("No executions yet")).toBeVisible();
+  await expect(page.locator("body")).not.toContainText("Order check");
+});
+
+test("a request error can be retried and loss of access hides previous results", async ({
+  page,
+}) => {
+  const list = (url: URL) => url.pathname === "/api/v1/executions";
+  await page.route(list, (route) => route.fulfill({ status: 503 }));
+  await signIn(page, "sam");
+  const history = page.getByRole("region", { name: "Execution history" });
+  await expect(history.getByRole("alert")).toContainText("Could not refresh");
+  await page.unroute(list);
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(history.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByLabel("Workflow filter")).toContainText("Order check");
+  await page.route(list, (route) => route.fulfill({ status: 403 }));
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("alert")).toContainText("Access unavailable");
+  await expect(page.locator("body")).not.toContainText("Order check");
+});

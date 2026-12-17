@@ -79,6 +79,7 @@ async def manual(
     user: CurrentUser,
     session: Session,
     idempotency_key: Annotated[str, Header(pattern=inputs.KEY_PATTERN)],
+    expected_version: Annotated[int | None, Header(gt=0, le=2147483647)] = None,
 ) -> Accepted:
     if len(request.headers.getlist("idempotency-key")) != 1:
         raise HTTPException(422, "Expected one idempotency key")
@@ -96,6 +97,7 @@ async def manual(
             event,
             request.state.correlation_id,
             actor_id=user.id,
+            expected_version=expected_version,
         ),
     )
 

@@ -7,7 +7,8 @@ versioned REST connections, a declarative mapping engine, workflow drafts
 with fixture previews and immutable publication, and durable submission
 through manual requests and signed webhooks. A separate worker publishes
 pending work to the local PostgreSQL queue or Azure Service Bus, verifies
-payments and recovers interrupted reads. The API exposes run and attempt history.
+payments and recovers interrupted reads. The [React dashboard](#run-the-execution-dashboard)
+submits manual payment checks and shows execution and attempt history.
 Production identity integration is planned for a later phase.
 
 ## Run with Docker Compose
@@ -280,6 +281,43 @@ no fixture. The trigger can be `{"type":"manual"}` or
 `{"type":"webhook","event_type":"order.completed"}`. Publication saves
 configuration only.
 
+## Run the execution dashboard
+
+Use Node.js 22.13 or later in the 22.x line. For the Compose setup, first
+[enable local authentication and seed the demo users](#try-local-authentication).
+As `demo-alex` in North Store, [create a payment connection](#try-a-rest-connection)
+to `http://payment-rest:8080` and [publish the manual example](#save-preview-and-publish-a-workflow).
+Start the services from the repository root after applying the migrations.
+
+```sh
+docker compose up -d --build --wait api payment-rest
+docker compose up -d --build worker
+cd frontend
+npm ci
+npm run dev
+```
+
+Open [the dashboard](http://127.0.0.1:5173) and sign in with `demo-sam`.
+Vite proxies `/api/v1/` to the local API on port 8000. The access token
+stays in memory. Reloading or signing out clears the session. These demo
+tokens are for local development only.
+
+1. Select **Run payment check**, choose the published workflow and enter
+   `pay-001`, `12500` minor units and `USD`. Review the details and confirm.
+2. Inspect the attempts, HTTP statuses and trace IDs. The worker should
+   report success. Repeat with `pay-002` to see a failed verification.
+3. Filter by status or workflow and select a run to see its timeline.
+   The dashboard polls active details every two seconds and stops at a
+   terminal state. While the tab is active, history refreshes every 2.5
+   seconds with active runs and every 15 seconds otherwise.
+4. Sign in as `demo-alex` and switch to South Store to try the viewer role.
+   Switching organizations clears the selection and filters.
+
+The dashboard uses `GET /api/v1/workflows/published` with `limit` and `after`
+to retrieve IDs, names, current versions and trigger types. This requires
+`operations:read`. The payment form supports the three fields above. Use the
+API for workflows requiring additional input fields.
+
 ## Submit a workflow
 
 Both routes return HTTP 202 with `execution_id`, `status` and the pinned
@@ -290,6 +328,11 @@ and outbox entry together. Start the [worker](#run-the-worker) to process them.
 
 Publish the manual example above. Supply the organization and workflow IDs
 as shell variables. Admins and operators can submit the event directly.
+The dashboard sends the optional `Expected-Version` header to ensure a new
+run uses the version the operator reviewed. A changed version returns 409.
+If a response is lost, **Retry submission** in the same dialog reuses the
+original idempotency key. A previously accepted request returns its original
+execution even after republication.
 
 ```sh
 curl -i "http://127.0.0.1:8000/api/v1/workflows/$WORKFLOW_ID/executions" \
@@ -551,6 +594,28 @@ To include the worker CLI tests against the local payment simulator as CI does, 
 docker compose up -d --build --wait payment-rest
 TEST_PAYMENT_SIMULATOR=1 uv run --locked pytest
 ```
+
+### Frontend and browser checks
+
+Run these commands from the repository root with the Compose PostgreSQL
+and payment simulator services running. On Linux CI the browser install
+also uses `--with-deps` for system libraries.
+
+```sh
+cd frontend
+npm ci
+npm run lint
+npm test
+npm run build
+npx playwright install chromium --only-shell
+cd ..
+TEST_DASHBOARD=1 uv run --locked pytest tests/integration/test_dashboard.py
+```
+
+The pytest fixture starts an isolated API and worker with a disposable
+database and a published manual workflow. Playwright starts Vite on loopback
+port 15173. Browser screenshots are written to the ignored
+`frontend/test-results/` directory. The test uses synthetic credentials.
 
 ## Database design
 

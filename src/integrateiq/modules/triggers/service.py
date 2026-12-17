@@ -41,6 +41,7 @@ class Submission:
     actor_id: UUID | None = None
     endpoint_id: UUID | None = None
     event_type: str | None = None
+    expected_version: int | None = None
 
     @property
     def kind(self) -> str:
@@ -119,6 +120,8 @@ async def accept(
         return await _original(session, request, digest)
 
     # Only new receipts need to match today's trigger and input contract.
+    if request.expected_version is not None and request.expected_version != version:
+        raise SubmissionConflict
     published = await session.get(
         WorkflowVersion, (tenant, request.workflow_id, version)
     )

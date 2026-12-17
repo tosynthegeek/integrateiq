@@ -85,7 +85,12 @@ async def test_concurrent_delivery_and_republication(
     auth = (
         signed(endpoint, body)
         if webhook
-        else {**headers("sam"), **KEY, "Content-Type": "application/json"}
+        else {
+            **headers("sam"),
+            **KEY,
+            "Content-Type": "application/json",
+            "Expected-Version": "1",
+        }
     )
     if webhook:
         auth["X-Organization-ID"] = str(demo_id("south"))
@@ -138,6 +143,12 @@ async def test_concurrent_delivery_and_republication(
         path, headers=signed(endpoint, retry) if webhook else auth, content=retry
     )
     assert repeated.status_code == 202 and repeated.json() == result
+    if not webhook:
+        assert (
+            await client.post(
+                path, headers={**auth, "Idempotency-Key": "new"}, content=body
+            )
+        ).status_code == 409
     assert await counts(session) == [n + 1 for n in before if n is not None]
 
 
@@ -160,6 +171,11 @@ async def test_manual_access_and_validation(
         response = await client.post(path, headers={**identity, **KEY}, json=EVENT)
         assert response.status_code == status
     client.headers.update(headers("sam"))
+    stale = await client.post(
+        path, headers={**KEY, "Expected-Version": "2"}, json=EVENT
+    )
+    assert stale.status_code == 409
+    assert await counts(session) == before
     assert (await client.post(path, json=EVENT)).status_code == 422
     for key in ("", "a b", "x" * 129):
         assert (

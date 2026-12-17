@@ -19,6 +19,7 @@ from integrateiq.modules.workflows.schemas import (
     DryRun,
     PreviewStep,
     Published,
+    PublishedSummary,
     Revision,
     SaveDraft,
     Summary,
@@ -99,6 +100,37 @@ async def workflows(
     if after:
         query = query.where(Workflow.id > after)
     return [Summary.model_validate(row) for row in await session.scalars(query)]
+
+
+@router.get("/published")
+async def published_workflows(
+    tenant: Annotated[UUID, Depends(tenant_access(Permission.VIEW_OPERATIONS))],
+    session: Session,
+    after: UUID | None = None,
+    limit: Limit = 50,
+) -> list[PublishedSummary]:
+    # Operators and viewers can identify runs without access to draft definitions.
+    query = (
+        select(
+            Workflow.id,
+            Workflow.name,
+            WorkflowVersion.version,
+            WorkflowVersion.definition["trigger"]["type"].as_string().label("trigger"),
+        )
+        .join(WorkflowVersion)
+        .where(
+            Workflow.organization_id == tenant,
+            WorkflowVersion.version == Workflow.published_version,
+        )
+        .order_by(Workflow.id)
+        .limit(limit)
+    )
+    if after:
+        query = query.where(Workflow.id > after)
+    return [
+        PublishedSummary.model_validate(row)
+        for row in (await session.execute(query)).mappings()
+    ]
 
 
 @router.get("/{workflow_id}")

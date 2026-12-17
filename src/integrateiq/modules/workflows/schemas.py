@@ -103,6 +103,13 @@ class Detail(Summary):
     draft: Definition | None
 
 
+class PublishedSummary(BaseModel):
+    id: UUID
+    name: str
+    version: int
+    trigger: Literal["manual", "webhook"]
+
+
 class VersionSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     workflow_id: UUID
