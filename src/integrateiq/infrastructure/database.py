@@ -39,7 +39,8 @@ async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
                     "SELECT 1 FROM workflow_versions UNION ALL "
                     "SELECT 1 FROM trigger_events UNION ALL "
                     "SELECT 1 FROM executions UNION ALL "
-                    "SELECT 1 FROM outbox LIMIT 0"
+                    "SELECT 1 FROM outbox UNION ALL "
+                    "SELECT 1 FROM local_jobs LIMIT 0"
                 )
             )
     except OSError, SQLAlchemyError, asyncpg.PostgresError, asyncpg.InterfaceError:

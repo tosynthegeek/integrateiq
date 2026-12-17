@@ -5,7 +5,8 @@ The current increment provides a FastAPI application, PostgreSQL storage,
 local authentication, organization-scoped permissions, an audit trail,
 versioned REST connections, a declarative mapping engine, workflow drafts
 with fixture previews and immutable publication, and durable submission
-through manual requests and signed webhooks.
+through manual requests and signed webhooks. A separate worker publishes
+pending work to a durable local PostgreSQL queue.
 Production identity integration is planned for a later phase.
 
 ## Run with Docker Compose
@@ -51,7 +52,7 @@ curl --fail http://127.0.0.1:8000/health/ready
 ```
 
 Liveness checks whether the API responds. Readiness checks that PostgreSQL
-can query identity, audit, connection, workflow and submission tables within
+can query identity, audit, connection, workflow, submission and queue tables within
 two seconds. It returns HTTP 503 if the database is unreachable or the
 required tables are missing. The API
 does not apply migrations on startup.
@@ -278,8 +279,8 @@ configuration only.
 
 Both routes return HTTP 202 with `execution_id`, `status` and the pinned
 `workflow_version` after PostgreSQL commits the receipt, pending execution
-and outbox entry together. Dispatch and payment verification come later
-in Phase 3. Accepted executions remain pending for now.
+and outbox entry together. The publisher can now queue accepted work.
+Executions remain pending until the execution worker is added later in Phase 3.
 
 ### Manual run
 
@@ -323,17 +324,24 @@ from integrateiq.core.config import Settings
 
 endpoint, registration = next(iter(Settings().local_webhook_endpoints.items()))
 secret = registration.secret.get_secret_value().encode()
-body = json.dumps({
-    "id": "evt-42", "type": "order.completed",
-    "data": {"payment_id": "pay-001", "total_minor": 12500, "currency": "USD"},
-}).encode()
+body = json.dumps(
+    {
+        "id": "evt-42",
+        "type": "order.completed",
+        "data": {"payment_id": "pay-001", "total_minor": 12500, "currency": "USD"},
+    }
+).encode()
 timestamp = str(int(time.time()))
 signed = f"{endpoint}.{timestamp}.".encode() + body
 signature = hmac.new(secret, signed, "sha256").hexdigest()
 response = httpx.post(
-    f"http://127.0.0.1:8000/webhooks/v1/{endpoint}", content=body,
-    headers={"Content-Type": "application/json", "X-Webhook-Timestamp": timestamp,
-             "X-Webhook-Signature": f"sha256={signature}"},
+    f"http://127.0.0.1:8000/webhooks/v1/{endpoint}",
+    content=body,
+    headers={
+        "Content-Type": "application/json",
+        "X-Webhook-Timestamp": timestamp,
+        "X-Webhook-Signature": f"sha256={signature}",
+    },
 )
 print(response.status_code, response.json())
 ```
@@ -356,6 +364,54 @@ print(response.status_code, response.json())
   storage by default. A failed commit can leave an unreferenced file.
   Automatic cleanup is pending because a lost commit response can also
   mean the transaction succeeded.
+
+## Publish local jobs
+
+After migrating PostgreSQL, run the worker alongside the API. It uses the
+same Python package and Dockerfile. The optional Compose worker has no
+HTTP server and needs no webhook secrets, user tokens or input files.
+
+```sh
+docker compose up -d --build worker
+docker compose logs worker
+docker compose stop worker
+```
+
+For host Python use `uv run --locked python -m integrateiq.workers`.
+Add `--once` for a single poll, or run this one-shot Compose command
+with the continuous worker stopped.
+
+```sh
+docker compose run --rm worker python -m integrateiq.workers --once
+```
+
+Submit a manual run, then check the queue using the local development database.
+The following query shows only references and delivery metadata.
+
+```sh
+docker compose exec -T postgres psql -U integrateiq -d integrateiq <<'SQL'
+SELECT o.organization_id, o.execution_id, o.generation, o.attempts,
+       o.published_at, j.message_id, j.delivery_count, j.dead_letter_reason
+FROM outbox o
+LEFT JOIN local_jobs j
+  ON (j.organization_id, j.message_id) = (o.organization_id, o.id)
+ORDER BY o.due_at DESC LIMIT 10
+SQL
+```
+
+- Each poll claims one due outbox row for 30 seconds, commits the claim,
+  sends the reference with a 20-second timeout, then confirms publication.
+  Idle polls wait one second. Concurrent publishers skip locked rows.
+- Delivery is at least once. If publication is interrupted, another poll
+  can reclaim the row after expiry. A resend uses the same message ID.
+  The local broker retains settled rows so a resend cannot reopen a job.
+- The broker offers renewable 30-second delivery leases. An unacknowledged
+  job becomes available again on expiry. Expired tokens cannot settle work.
+  The next receive after ten expired deliveries moves the job to dead letter.
+  Delivery counts are independent of publication attempts and workflow retries.
+- This worker currently publishes only. New jobs show a delivery count of
+  zero until a consumer leases them. The local queue is for development
+  and tests. Azure Service Bus is planned for Phase 3d.
 
 ## Verify changes
 
