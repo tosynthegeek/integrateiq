@@ -1,9 +1,15 @@
-"""Read-only REST probes. Only approved origins and a fixed GET path are used."""
+"""Bounded REST reads against approved origins and registered GET paths."""
 
 import asyncio
 import re
 import socket
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from ipaddress import ip_address
+from secrets import token_hex
 from typing import Literal, Self
 from uuid import UUID
 
@@ -94,9 +100,14 @@ async def resolve(origin: httpx.URL) -> str:
     return str(addresses[0])
 
 
-async def health_check(
-    config: RestConfig, organization_id: UUID, settings: Settings
-) -> ProbeResult:
+@asynccontextmanager
+async def _get(
+    config: RestConfig,
+    organization_id: UUID,
+    settings: Settings,
+    path: str,
+    trace_id: UUID | None = None,
+) -> AsyncIterator[httpx.Response]:
     credential = validate_target(config, organization_id, settings)
     origin = httpx.URL(config.base_url)
     headers = {"Host": origin.netloc.decode("ascii")}
@@ -107,32 +118,106 @@ async def health_check(
         else:
             headers["X-API-Key"] = token
 
+    headers["Accept-Encoding"] = "identity"
+    if trace_id:
+        headers["traceparent"] = f"00-{trace_id.hex}-{token_hex(8)}-01"
+    async with asyncio.timeout(config.timeout_seconds):
+        # Connect to the validated IP without a second DNS lookup. Keep the
+        # approved hostname for both HTTP routing and TLS verification.
+        address = await resolve(origin)
+        target = origin.copy_with(host=address, path=path)
+        async with (
+            httpx.AsyncClient(
+                trust_env=False,
+                follow_redirects=False,
+                timeout=config.timeout_seconds,
+            ) as client,
+            client.stream(
+                "GET",
+                target,
+                headers=headers,
+                extensions={"sni_hostname": origin.host},
+            ) as response,
+        ):
+            yield response
+
+
+async def health_check(
+    config: RestConfig, organization_id: UUID, settings: Settings
+) -> ProbeResult:
     try:
-        async with asyncio.timeout(config.timeout_seconds):
-            # Connect to the validated IP without a second DNS lookup. Keep the
-            # approved hostname for both HTTP routing and TLS verification.
-            address = await resolve(origin)
-            target = origin.copy_with(host=address, path="/health")
-            async with (
-                httpx.AsyncClient(
-                    trust_env=False,
-                    follow_redirects=False,
-                    timeout=config.timeout_seconds,
-                ) as client,
-                client.stream(
-                    "GET",
-                    target,
-                    headers=headers,
-                    extensions={"sni_hostname": origin.host},
-                ) as response,
-            ):
-                if response.is_success:
-                    return ProbeResult(healthy=True, reason="ok")
-                return ProbeResult(
-                    healthy=False,
-                    reason="redirect" if response.is_redirect else "upstream_error",
-                )
+        async with _get(config, organization_id, settings, "/health") as response:
+            if response.is_success:
+                return ProbeResult(healthy=True, reason="ok")
+            return ProbeResult(
+                healthy=False,
+                reason="redirect" if response.is_redirect else "upstream_error",
+            )
     except TimeoutError, httpx.TimeoutException:
         return ProbeResult(healthy=False, reason="timeout")
     except OSError, httpx.HTTPError, httpx.InvalidURL:
         return ProbeResult(healthy=False, reason="unreachable")
+
+
+@dataclass(frozen=True)
+class PaymentResponse:
+    status: int | None
+    body: bytes = b""
+    error: str | None = None
+    transient: bool = False
+    retry_after: timedelta = timedelta(0)
+
+
+def _retry_after(value: str | None) -> timedelta:
+    if not value:
+        return timedelta(0)
+    if value.isascii() and value.isdigit():
+        # A hint beyond the one-hour execution budget must stop retries.
+        return timedelta(seconds=int(value) if len(value) <= 5 else 86400)
+    try:
+        return max(parsedate_to_datetime(value) - datetime.now(UTC), timedelta(0))
+    except TypeError, ValueError, OverflowError:
+        return timedelta(0)
+
+
+async def get_payment(
+    config: RestConfig,
+    organization_id: UUID,
+    settings: Settings,
+    payment_id: str,
+    trace_id: UUID,
+) -> PaymentResponse:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", payment_id):
+        raise TargetDenied
+    status = None
+    try:
+        async with _get(
+            config, organization_id, settings, f"/payments/{payment_id}", trace_id
+        ) as response:
+            status = response.status_code
+            if status in {408, 429, 500, 502, 503, 504}:
+                return PaymentResponse(
+                    status,
+                    error="rate_limited" if status == 429 else "temporary_http",
+                    transient=True,
+                    retry_after=_retry_after(response.headers.get("Retry-After")),
+                )
+            if status != 200:
+                return PaymentResponse(status, error="unexpected_http_status")
+            if (
+                response.headers.get("content-encoding", "identity").lower()
+                != "identity"
+            ):
+                return PaymentResponse(status, error="invalid_response")
+            body = bytearray()
+            async for part in response.aiter_bytes():
+                if len(body) + len(part) > 16384:
+                    return PaymentResponse(status, error="response_too_large")
+                body.extend(part)
+            return PaymentResponse(status, bytes(body))
+    except TimeoutError, httpx.TimeoutException:
+        return PaymentResponse(status, error="timeout", transient=True)
+    except OSError, httpx.NetworkError, httpx.RemoteProtocolError:
+        return PaymentResponse(status, error="unreachable", transient=True)
+    except httpx.HTTPError, httpx.InvalidURL:
+        return PaymentResponse(status, error="invalid_response")

@@ -207,3 +207,29 @@ async def validate_rest_revisions(
         validate_target(
             RestConfig.model_validate(version.config), organization_id, settings
         )
+
+
+async def enabled_rest_revision(
+    session: AsyncSession,
+    organization_id: UUID,
+    connection_id: UUID,
+    revision: int,
+    settings: Settings,
+) -> RestConfig:
+    """Hold a shared lock on the live switch through the attempt intent commit."""
+    config = await session.scalar(
+        select(ConnectionVersion.config)
+        .join(Connection)
+        .where(
+            ConnectionVersion.organization_id == organization_id,
+            ConnectionVersion.connection_id == connection_id,
+            ConnectionVersion.revision == revision,
+            Connection.enabled.is_(True),
+        )
+        .with_for_update(read=True, of=Connection)
+    )
+    if config is None:
+        raise MissingConnection
+    target = RestConfig.model_validate(config)
+    validate_target(target, organization_id, settings)
+    return target

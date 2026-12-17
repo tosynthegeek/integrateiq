@@ -1,19 +1,18 @@
 import json
 from uuid import UUID
 
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
 from integrateiq.modules.connections.service import validate_rest_revisions
-from integrateiq.modules.mapping import MappingError, check_output, prepare
+from integrateiq.modules.mapping import MappingError
 from integrateiq.modules.workflows.models import Workflow, WorkflowVersion
+from integrateiq.modules.workflows.payment import prepare_payment, verify_payment
 from integrateiq.modules.workflows.schemas import (
     Definition,
     DryRun,
-    PaymentInput,
     PreviewStep,
 )
 
@@ -127,19 +126,13 @@ def preview(definition: Definition, request: DryRun) -> list[PreviewStep]:
     outputs = {}
     results: list[PreviewStep] = []
     for step in definition.steps:
-        mapped = prepare(step, request.event, outputs)
-        if mapped is None:
+        payment = prepare_payment(step, request.event, outputs)
+        if payment is None:
             results.append(PreviewStep(id=step.id, status="skipped"))
             continue
-        try:
-            payment = PaymentInput.model_validate(mapped)
-        except ValidationError:
-            raise MappingError("invalid_payment_id", step.id) from None
         fixture = request.fixtures.get(step.id)
         if fixture is None:
             raise MappingError("missing_fixture", step.id)
-        output = fixture.model_dump()
-        check_output(step, request.event, outputs, output)
-        outputs[step.id] = output
+        outputs[step.id] = verify_payment(step, request.event, outputs, fixture)
         results.append(PreviewStep(id=step.id, status="passed", mapped_input=payment))
     return results

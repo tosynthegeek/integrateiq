@@ -10,6 +10,7 @@ from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from integrateiq.infrastructure.broker import Message
+from integrateiq.modules.executions import progress
 from integrateiq.modules.executions.models import Execution, Outbox
 from integrateiq.modules.identity.models import Organization
 from integrateiq.modules.workflows.models import WorkflowVersion
@@ -25,6 +26,7 @@ class OwnershipLost(Exception):
 
 
 class Outcome(StrEnum):
+    CONTINUE = "continue"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     RETRY_SAFE = "retry_safe"
@@ -35,6 +37,8 @@ class Outcome(StrEnum):
 class Result:
     outcome: Outcome
     retry_after: timedelta = timedelta(0)
+    error_code: str | None = None
+    step: progress.StepResult | None = None
 
 
 @dataclass(frozen=True)
@@ -167,8 +171,22 @@ def retry_delay(policy: RetryPolicy, retries: int, retry_after: timedelta) -> ti
 
 async def finish(session: AsyncSession, lease: Claim, result: Result) -> None:
     run, now = await owned(session, lease)
+    await _transition(session, run, now, result)
+    if result.step:
+        await progress.record(session, run, result.step, now, result.error_code)
+
+
+async def _transition(
+    session: AsyncSession, run: Execution, now: datetime, result: Result
+) -> None:
+    if result.outcome == Outcome.CONTINUE:
+        _release(run)
+        run.status = "pending"
+        run.generation += 1
+        dispatch(session, run, now)
+        return
     if result.outcome == Outcome.FAILED:
-        _fail(run, "permanent")
+        _fail(run, result.error_code or "permanent")
         return
     if result.outcome in (Outcome.SUCCEEDED, Outcome.UNKNOWN):
         _release(run)
@@ -182,10 +200,12 @@ async def finish(session: AsyncSession, lease: Claim, result: Result) -> None:
     )
     assert version is not None and run.deadline_at is not None
     policy = RetryPolicy.model_validate(version.definition["retry_policy"])
-    if run.retry_count + 1 >= policy.max_attempts:
+    # Delivery counts and retries of earlier steps do not consume this step's budget.
+    attempt = result.step.number if result.step else run.retry_count + 1
+    if attempt >= policy.max_attempts:
         _fail(run, "retries_exhausted")
         return
-    delay = retry_delay(policy, run.retry_count, result.retry_after)
+    delay = retry_delay(policy, attempt - 1, result.retry_after)
     if delay >= run.deadline_at - now:
         _fail(run, "deadline_exceeded")
         return
@@ -226,6 +246,9 @@ async def recover(session: AsyncSession, limit: int = 100) -> int:
     if not runs:
         return 0
     now = await _clock(session)
+    await progress.interrupt(
+        session, [(r.organization_id, r.id) for r in runs if r.status == "running"], now
+    )
     for run in runs:
         if run.deadline_at and run.deadline_at <= now:
             _fail(run, "deadline_exceeded")

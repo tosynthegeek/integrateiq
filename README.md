@@ -6,8 +6,8 @@ local authentication, organization-scoped permissions, an audit trail,
 versioned REST connections, a declarative mapping engine, workflow drafts
 with fixture previews and immutable publication, and durable submission
 through manual requests and signed webhooks. A separate worker publishes
-pending work to the local PostgreSQL queue or Azure Service Bus and sweeps
-for interrupted executions.
+pending work to the local PostgreSQL queue or Azure Service Bus, verifies
+payments and recovers interrupted reads. The API exposes run and attempt history.
 Production identity integration is planned for a later phase.
 
 ## Run with Docker Compose
@@ -145,7 +145,8 @@ curl --fail http://127.0.0.1:18080/payments/pay-001
 
 The simulator provides a paid payment (`pay-001`) and a pending payment
 (`pay-002`). Unknown IDs return 404. The connection check only calls
-`GET /health`. Workflow payment verification comes in Phase 3.
+`GET /health`. The worker reads `GET /payments/{payment_id}` without charging
+or updating the payment.
 
 With local authentication enabled, open [the API docs](http://127.0.0.1:8000/docs),
 authorize with `demo-alex` and get the North Store organization ID from
@@ -274,7 +275,7 @@ with `limit` and `before` (version number).
 
 This increment supports sequential REST payment lookups using the registered
 `GET /payments/{payment_id}` operation. The mapper supplies the payment ID.
-Use a fixture keyed by step ID for each step that runs. Skipped steps need
+For previews, use a fixture keyed by step ID for each step that runs. Skipped steps need
 no fixture. The trigger can be `{"type":"manual"}` or
 `{"type":"webhook","event_type":"order.completed"}`. Publication saves
 configuration only.
@@ -283,8 +284,7 @@ configuration only.
 
 Both routes return HTTP 202 with `execution_id`, `status` and the pinned
 `workflow_version` after PostgreSQL commits the receipt, pending execution
-and outbox entry together. The publisher can now queue accepted work.
-Executions remain pending until the execution worker is added later in Phase 3.
+and outbox entry together. Start the [worker](#run-the-worker) to process them.
 
 ### Manual run
 
@@ -369,27 +369,67 @@ print(response.status_code, response.json())
   Automatic cleanup is pending because a lost commit response can also
   mean the transaction succeeded.
 
-## Publish local jobs
+## Run the worker
 
-After migrating PostgreSQL, run the worker alongside the API. It uses the
-same Python package and Dockerfile. The optional Compose worker has no
-HTTP server and needs no webhook secrets, user tokens or input files.
+After migrating PostgreSQL, run the worker alongside the API. Compose mounts
+the API's input volume read-only in the worker for events over 64 KiB.
+For host Python, use the same storage path, allowed REST origins and connection
+credentials as the API. The worker needs no webhook secrets or user tokens.
 
 ```sh
+docker compose up -d --build --wait payment-rest
 docker compose up -d --build worker
 docker compose logs worker
-docker compose stop worker
 ```
 
 For host Python use `uv run --locked python -m integrateiq.workers`.
-Add `--once` for one recovery sweep and one poll, or use this Compose command
-with the continuous worker stopped.
+Each poll publishes at most one due message and consumes at most one delivery.
+To run a single sweep and poll in Compose, stop the continuous worker first.
 
 ```sh
+docker compose stop worker
 docker compose run --rm worker python -m integrateiq.workers --once
 ```
 
-Submit a manual run, then check the queue using the local development database.
+### Verify a payment and inspect the result
+
+With the continuous worker running, [submit the manual example](#manual-run).
+Set `EXECUTION_ID` to the returned `execution_id`. The example should reach
+`succeeded`. Repeat with `pay-002` and a new idempotency key to see a
+`failed` execution with `payment_not_paid`, even though the HTTP request succeeded.
+
+```sh
+curl --fail "http://127.0.0.1:8000/api/v1/executions?limit=10" \
+  -H "Authorization: Bearer demo-sam" \
+  -H "X-Organization-ID: $ORGANIZATION_ID"
+curl --fail "http://127.0.0.1:8000/api/v1/executions/$EXECUTION_ID" \
+  -H "Authorization: Bearer demo-sam" \
+  -H "X-Organization-ID: $ORGANIZATION_ID"
+```
+
+Members can list their organization's runs newest first. Filter by `workflow_id`,
+`status`, inclusive `created_from` or exclusive `created_before`. Use timestamps
+with a time zone. Pass the last execution ID as `after` for the next page
+(`limit` defaults to 50 and accepts 1–100). The detail route includes the
+correlation ID, steps, attempt times, HTTP statuses, error codes and trace IDs.
+The UUID without hyphens matches the trace ID in the outbound `traceparent`.
+Inputs, step outputs, raw responses and credentials stay out of both routes.
+
+- Previews and live reads require the original payment ID, a paid status,
+  the exact integer amount in minor units and the original currency, even
+  when the workflow omits custom assertions.
+- The worker checks the pinned connection revision and current enabled state
+  before each read. It rejects redirects and limits the response to 16 KiB.
+  Timeouts, network failures and HTTP 408, 429, 500, 502, 503 and 504 can
+  retry within the per-step budget. A valid `Retry-After` sets a minimum delay.
+- Each dispatch handles one step. This adds a queue round trip per subsequent
+  step, but recovery can reuse completed outputs. The worker saves each attempt
+  before the request. Interrupted reads count toward the step's attempt limit.
+  The outcome commits with the next dispatch, if any.
+
+### Inspect local delivery
+
+After a manual run, check the queue using the local development database.
 The following query shows only references and delivery metadata.
 
 ```sh
@@ -413,9 +453,6 @@ SQL
   job becomes available again on expiry. Expired tokens cannot settle work.
   The next receive after ten expired deliveries moves the job to dead letter.
   Delivery counts are independent of publication attempts and workflow retries.
-- The CLI runs the publisher and recovery sweep. The execution consumer
-  currently runs with test handlers. New jobs stay pending until a handler
-  is connected. Live payment verification is planned for Phase 3e.
 
 ## Service Bus delivery
 
@@ -507,6 +544,13 @@ Integration tests create a disposable database on the local Compose service,
 exercise migrations and constraints, then remove that database. They ignore
 the application's `DATABASE_URL`. Run `uv run --locked pytest -m "not integration"`
 for the checks that work without Docker.
+
+To include the worker CLI tests against the local payment simulator as CI does, run
+
+```sh
+docker compose up -d --build --wait payment-rest
+TEST_PAYMENT_SIMULATOR=1 uv run --locked pytest
+```
 
 ## Database design
 

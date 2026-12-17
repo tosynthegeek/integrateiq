@@ -4,6 +4,8 @@ import argparse
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
+from uuid import uuid4
 
 import asyncpg
 import structlog
@@ -11,11 +13,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from integrateiq.core.config import Settings
-from integrateiq.infrastructure.broker import Broker, BrokerUnavailable
+from integrateiq.infrastructure.broker import Broker, BrokerUnavailable, LeaseLost
 from integrateiq.infrastructure.database import create_engine
 from integrateiq.infrastructure.local_broker import LocalBroker
 from integrateiq.infrastructure.service_bus import open_service_bus
-from integrateiq.modules.executions.service import recover
+from integrateiq.modules.executions.runner import execute
+from integrateiq.modules.executions.service import OwnershipLost, recover
+from integrateiq.workers.consumer import consume_next
 from integrateiq.workers.publisher import publish_next
 
 log = structlog.get_logger()
@@ -39,16 +43,22 @@ async def run(settings: Settings, *, once: bool) -> None:
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with open_broker(settings, sessions) as broker:
-            await poll(sessions, broker, once=once)
+            await poll(sessions, broker, settings, once=once)
     finally:
         await engine.dispose()
 
 
 async def poll(
-    sessions: async_sessionmaker[AsyncSession], broker: Broker, *, once: bool
+    sessions: async_sessionmaker[AsyncSession],
+    broker: Broker,
+    settings: Settings,
+    *,
+    once: bool,
 ) -> None:
     loop = asyncio.get_running_loop()
     next_sweep = 0.0
+    owner = uuid4()
+    handler = partial(execute, sessions, settings)
     while True:
         try:
             if loop.time() >= next_sweep:
@@ -58,8 +68,11 @@ async def poll(
                     log.info("executions.recovered", count=recovered)
                 next_sweep = loop.time() + 5
             published = await publish_next(sessions, broker)
+            consumed = await consume_next(sessions, broker, owner, handler)
         except (
             BrokerUnavailable,
+            OwnershipLost,
+            LeaseLost,
             OSError,
             SQLAlchemyError,
             asyncpg.PostgresError,
@@ -71,11 +84,11 @@ async def poll(
                 raise SystemExit(1) from None
             await asyncio.sleep(1)
             continue
-        if published or once:
-            log.info("outbox.poll", published=published)
+        if published or consumed or once:
+            log.info("worker.poll", published=published, consumed=consumed)
         if once:
             return
-        if not published:
+        if not published and not consumed:
             await asyncio.sleep(1)
 
 
@@ -84,7 +97,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--once",
         action="store_true",
-        help="Sweep once and publish at most one due message",
+        help="Sweep once, publish one due message and consume at most one delivery",
     )
     args = parser.parse_args()
     asyncio.run(run(Settings(), once=args.once))

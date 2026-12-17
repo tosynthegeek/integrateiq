@@ -1,11 +1,12 @@
 """Exercise the real local payment simulator from the API container."""
 
 import asyncio
+import json
 from uuid import uuid4
 
 import httpx
 
-from integrateiq.connectors.rest import RestConfig, health_check
+from integrateiq.connectors.rest import RestConfig, get_payment, health_check
 from integrateiq.core.config import Settings
 
 
@@ -17,8 +18,11 @@ async def main() -> None:
 
     async with httpx.AsyncClient(base_url=origin, trust_env=False) as client:
         for payment_id, status in [("pay-001", "paid"), ("pay-002", "pending")]:
-            response = await client.get(f"/payments/{payment_id}")
-            assert response.json() == {
+            response = await get_payment(
+                config, uuid4(), Settings(), payment_id, uuid4()
+            )
+            assert response.status == 200
+            assert json.loads(response.body) == {
                 "payment_id": payment_id,
                 "amount_minor": 12500,
                 "currency": "USD",

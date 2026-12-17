@@ -1,7 +1,9 @@
 from datetime import datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -84,6 +86,7 @@ class Execution(Base):
             name="fk_execution_version",
         ),
         CheckConstraint("generation > 0", name="ck_execution_generation"),
+        Index("ix_execution_history", "organization_id", "created_at", "id"),
         CheckConstraint(
             "status IN ('pending', 'running', 'retry_wait', 'succeeded', "
             "'failed', 'outcome_unknown')",
@@ -135,6 +138,68 @@ class Execution(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class StepExecution(Base):
+    __tablename__ = "step_executions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "execution_id"],
+            ["executions.organization_id", "executions.id"],
+            name="fk_step_execution",
+        ),
+        UniqueConstraint(
+            "organization_id", "execution_id", "position", name="uq_step_position"
+        ),
+        CheckConstraint("position > 0 AND attempt_count >= 0", name="ck_step_counts"),
+        CheckConstraint(
+            "status IN ('running', 'retry_wait', 'interrupted', 'succeeded', "
+            "'failed', 'skipped', 'outcome_unknown')",
+            name="ck_step_status",
+        ),
+    )
+
+    organization_id: Mapped[UUID] = mapped_column(primary_key=True)
+    execution_id: Mapped[UUID] = mapped_column(primary_key=True)
+    step_id: Mapped[str] = mapped_column(primary_key=True)
+    position: Mapped[int]
+    status: Mapped[str]
+    attempt_count: Mapped[int]
+    error_code: Mapped[str | None]
+    output: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+
+
+class StepAttempt(Base):
+    __tablename__ = "step_attempts"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "execution_id", "step_id"],
+            [
+                "step_executions.organization_id",
+                "step_executions.execution_id",
+                "step_executions.step_id",
+            ],
+            name="fk_attempt_step",
+        ),
+        CheckConstraint("number > 0 AND fencing_token > 0", name="ck_attempt_counts"),
+        CheckConstraint(
+            "status IN ('running', 'succeeded', 'failed', 'interrupted') AND "
+            "(status = 'running') = (finished_at IS NULL)",
+            name="ck_attempt_status",
+        ),
+    )
+
+    organization_id: Mapped[UUID] = mapped_column(primary_key=True)
+    execution_id: Mapped[UUID] = mapped_column(primary_key=True)
+    step_id: Mapped[str] = mapped_column(primary_key=True)
+    number: Mapped[int] = mapped_column(primary_key=True)
+    fencing_token: Mapped[int]
+    trace_id: Mapped[UUID]
+    status: Mapped[str]
+    http_status: Mapped[int | None]
+    error_code: Mapped[str | None]
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Outbox(Base):

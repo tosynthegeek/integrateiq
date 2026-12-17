@@ -74,7 +74,7 @@ class PaymentInput(Rule):
     payment_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
 
 
-class PaymentFixture(PaymentInput):
+class PaymentOutput(PaymentInput):
     amount_minor: int = Field(ge=0)
     currency: str = Field(pattern=r"^[A-Z]{3}$")
     status: str = Field(min_length=1, max_length=32)
@@ -82,7 +82,7 @@ class PaymentFixture(PaymentInput):
 
 class DryRun(Revision):
     event: dict[str, Any]
-    fixtures: dict[str, PaymentFixture] = Field(max_length=100)
+    fixtures: dict[str, PaymentOutput] = Field(max_length=100)
 
 
 class PreviewStep(BaseModel):

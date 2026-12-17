@@ -24,7 +24,11 @@ services:
     command: ["python", "-m", "integrateiq.workers"]
     environment:
       APP_ENV: development
+      REST_ALLOWED_ORIGINS: '["http://payment-rest:8080"]'
+      LOCAL_STORAGE_PATH: /app/.local/storage
       DATABASE_URL: postgresql+asyncpg://integrateiq:localdev@postgres:5432/integrateiq
+    volumes:
+      - input_data:/app/.local/storage:ro
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,8 +1,11 @@
-"""Subprocess used only by test_delivery to simulate losing all process state."""
+"""Test subprocess that exits at specific points without running cleanup."""
 
 import asyncio
 import os
 import sys
+from functools import partial
+from unittest.mock import patch
+from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -10,6 +13,8 @@ from integrateiq.core.config import Settings
 from integrateiq.infrastructure.broker import Message
 from integrateiq.infrastructure.database import create_engine
 from integrateiq.infrastructure.local_broker import LocalBroker
+from integrateiq.modules.executions.runner import execute
+from integrateiq.workers.consumer import consume_next
 from integrateiq.workers.publisher import publish_next
 
 
@@ -29,6 +34,16 @@ async def crash(stage: str) -> None:
     sessions = async_sessionmaker(create_engine(settings))
     broker = InterruptedBroker(sessions)
     assert await publish_next(sessions, broker)
+    if stage == "during_read":
+        settings.rest_allowed_origins = ["http://127.0.0.1:18080"]
+        with patch(
+            "integrateiq.connectors.rest.get_payment",
+            side_effect=lambda *_: os._exit(42),
+        ):
+            await consume_next(
+                sessions, broker, uuid4(), partial(execute, sessions, settings)
+            )
+        raise AssertionError("Worker did not start the read")
     assert stage == "after_receive" and await broker.receive() is not None
     os._exit(42)
 

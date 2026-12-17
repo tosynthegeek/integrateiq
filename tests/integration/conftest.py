@@ -19,7 +19,12 @@ from integrateiq.core.config import RestCredential, Settings
 from integrateiq.infrastructure.database import create_engine
 from integrateiq.infrastructure.local_broker import LocalJob
 from integrateiq.main import create_app
-from integrateiq.modules.executions.models import Execution, Outbox
+from integrateiq.modules.executions.models import (
+    Execution,
+    Outbox,
+    StepAttempt,
+    StepExecution,
+)
 from integrateiq.modules.identity.seed import demo_id, seed
 
 # Never take the test database host or name from the developer's environment.
@@ -122,4 +127,6 @@ async def sessions(session: AsyncSession) -> AsyncIterator[Sessions]:
     async with factory.begin() as db:
         await db.execute(delete(LocalJob))
         await db.execute(delete(Outbox))
+        await db.execute(delete(StepAttempt))
+        await db.execute(delete(StepExecution))
         await db.execute(delete(Execution))
