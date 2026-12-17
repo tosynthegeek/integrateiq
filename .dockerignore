@@ -1,0 +1,8 @@
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!alembic.ini
+!src/**/*.py
+!migrations/**/*.py
+!migrations/script.py.mako

@@ -5,7 +5,30 @@ The current increment provides a FastAPI application, health checks and
 PostgreSQL storage for organizations, users and memberships. Authentication
 and authorization are scheduled for a later increment.
 
-## Run locally
+## Run with Docker Compose
+
+The API image includes Microsoft ODBC Driver 18 for the future SQL Server
+connector. The build uses `ACCEPT_EULA=Y` as described in the
+[Microsoft installation guide](https://learn.microsoft.com/en-us/sql/connect/odbc/linux/installing-the-microsoft-odbc-driver-for-sql-server-on-linux).
+Review the license terms before building.
+
+```sh
+docker compose up -d --wait postgres
+docker compose build api
+docker compose run --rm api alembic upgrade head
+docker compose up -d --wait --wait-timeout 60 api
+docker compose exec -T api python - < tests/smoke_runtime.py
+```
+
+The same non-root image runs both the migration command and the API. Run the
+migration once before starting the API. The smoke test checks the packaged
+drivers and both health endpoints. It needs no external SQL Server.
+
+The API is available at [localhost port 8000](http://127.0.0.1:8000/docs).
+Compose connects it to the local database over the project network. Use
+`docker compose stop api` before running the API directly on the same port.
+
+## Run with a local Python environment
 
 Use Python 3.14, uv and Docker Compose. CI uses uv 0.11.16.
 Run these commands from the repository root with Docker running.
@@ -49,7 +72,8 @@ before running migration commands.
 
 ## Verify changes
 
-With the local Compose service running, run the same checks used in CI.
+With the Compose database running and migrations applied, run the Python
+checks below. CI also runs the container build and smoke test above.
 
 ```sh
 uv run --locked ruff format --check .

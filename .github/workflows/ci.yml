@@ -19,6 +19,9 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked pyright
       - run: docker compose up -d --wait postgres
-      - run: uv run --locked alembic upgrade head
+      - run: docker compose build api
+      - run: docker compose run --rm api alembic upgrade head
       - run: uv run --locked alembic check
+      - run: docker compose up -d --wait --wait-timeout 60 api
+      - run: docker compose exec -T api python - < tests/smoke_runtime.py
       - run: uv run --locked pytest
