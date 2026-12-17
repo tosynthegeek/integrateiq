@@ -35,6 +35,13 @@ class Settings(BaseSettings):
 
     app_env: Literal["development", "test", "staging", "production"] = "development"
     app_debug: bool = False
+    broker_backend: Literal["local", "emulator", "service_bus"] = "local"
+    service_bus_namespace: str | None = Field(
+        default=None, pattern=r"^[a-zA-Z][a-zA-Z0-9-]{4,48}[a-zA-Z0-9]$"
+    )
+    service_bus_queue: str = Field(
+        default="executions", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,128}$"
+    )
     auth_backend: Literal["disabled", "local_dev"] = "disabled"
     local_auth_tokens: dict[str, SecretStr] = Field(default_factory=dict)
     local_webhook_endpoints: dict[UUID, WebhookEndpoint] = Field(default_factory=dict)
@@ -50,6 +57,10 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_environment(self) -> Self:
         local = self.app_env in {"development", "test"}
+        if self.broker_backend == "emulator" and not local:
+            raise ValueError("The Service Bus emulator requires development or test")
+        if self.broker_backend == "service_bus" and not self.service_bus_namespace:
+            raise ValueError("SERVICE_BUS_NAMESPACE is required for Service Bus")
         if self.app_debug and not local:
             raise ValueError("APP_DEBUG is allowed only in development and test")
         if not local and (self.auth_backend == "local_dev" or self.local_auth_tokens):

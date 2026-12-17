@@ -27,3 +27,8 @@ jobs:
       - run: docker compose exec -T api python - < tests/smoke_runtime.py
       - run: docker compose exec -T api python - < tests/smoke_payments.py
       - run: uv run --locked pytest
+      - name: Run the optional Service Bus emulator contract tests
+        if: vars.ACCEPT_SERVICE_BUS_AND_SQL_SERVER_EULAS == 'Y'
+        env:
+          ACCEPT_EULA: ${{ vars.ACCEPT_SERVICE_BUS_AND_SQL_SERVER_EULAS }}
+        run: sh tests/servicebus/run.sh

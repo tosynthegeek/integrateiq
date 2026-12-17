@@ -6,8 +6,8 @@ local authentication, organization-scoped permissions, an audit trail,
 versioned REST connections, a declarative mapping engine, workflow drafts
 with fixture previews and immutable publication, and durable submission
 through manual requests and signed webhooks. A separate worker publishes
-pending work to a durable local PostgreSQL queue and sweeps for interrupted
-executions.
+pending work to the local PostgreSQL queue or Azure Service Bus and sweeps
+for interrupted executions.
 Production identity integration is planned for a later phase.
 
 ## Run with Docker Compose
@@ -70,6 +70,9 @@ Environment variables take precedence over the file.
 | --- | --- |
 | `APP_ENV` | Defaults to `development`. Also accepts `test`, `staging` and `production`. |
 | `APP_DEBUG` | Defaults to false. Allowed only in development and test. |
+| `BROKER_BACKEND` | Worker transport. Defaults to `local` (PostgreSQL). Choose `emulator` for host Python with the loopback emulator or `service_bus` for Azure. |
+| `SERVICE_BUS_QUEUE` | Queue name for the emulator or Azure. Defaults to `executions`. |
+| `SERVICE_BUS_NAMESPACE` | Required for `service_bus`. Supply the namespace name without a domain or connection string. |
 | `AUTH_BACKEND` | Defaults to `disabled`, so protected routes reject all credentials. Use `local_dev` only in development or test. |
 | `LOCAL_AUTH_TOKENS` | JSON object mapping synthetic user subjects to distinct bearer tokens. Defaults to an empty object. |
 | `LOCAL_WEBHOOK_ENDPOINTS` | Local endpoint registrations keyed by UUID. Defaults to an empty object. Each binds one organization, workflow and signing secret. |
@@ -412,8 +415,53 @@ SQL
   Delivery counts are independent of publication attempts and workflow retries.
 - The CLI runs the publisher and recovery sweep. The execution consumer
   currently runs with test handlers. New jobs stay pending until a handler
-  is connected. Azure Service Bus is planned for Phase 3d and live payment
-  verification for Phase 3e.
+  is connected. Live payment verification is planned for Phase 3e.
+
+## Service Bus delivery
+
+Both adapters use the same publisher and execution consumer. Service Bus
+messages carry organization, execution and message IDs, generation, message
+type and due time. The transport ID combines the organization and message
+IDs. The consumer checks the dispatch in PostgreSQL even when the queue
+delivers the same ID twice. Invalid envelopes go to the dead-letter queue.
+The adapter receives one message at a time in
+[peek-lock mode](https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-transfers-locks-settlement)
+and renews or settles it on the original receiver.
+
+Use one transport per environment. Switching transports leaves previously
+published jobs on their original queue. The regular Compose worker uses
+PostgreSQL. The emulator is a separate development and test environment.
+
+### Test both adapters locally
+
+Review the [Service Bus emulator license](https://github.com/Azure/azure-service-bus-emulator-installer/blob/main/EMULATOR_EULA.txt)
+and [SQL Server Linux license](https://go.microsoft.com/fwlink/?LinkId=746388).
+As described in [Microsoft's emulator setup guide](https://learn.microsoft.com/en-us/azure/service-bus-messaging/test-locally-with-service-bus-emulator),
+`ACCEPT_EULA=Y` accepts both licenses. If you accept both, run the following
+from the project root with ports 5672 and 5300 free.
+
+```sh
+docker compose up -d --wait postgres
+ACCEPT_EULA=Y sh tests/servicebus/run.sh
+```
+
+The script generates a disposable SQL password, starts a separate Compose
+project, waits for readiness, runs the shared tests and removes its containers
+on exit. SQL Server supports the emulator only. The application and tests
+keep using PostgreSQL. The emulator's AMQP and health ports bind to loopback.
+The tests use a dedicated queue with a five-second lock and duplicate detection
+disabled to exercise redelivery and duplicate execution protection.
+The optional CI step runs when the repository variable
+`ACCEPT_SERVICE_BUS_AND_SQL_SERVER_EULAS` is `Y`.
+
+### Azure configuration
+
+For an existing non-session queue, set `BROKER_BACKEND=service_bus`,
+`SERVICE_BUS_NAMESPACE` and `SERVICE_BUS_QUEUE` on the worker. It uses
+managed identity. Assign [Azure Service Bus Data Sender and Data Receiver](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-managed-service-identity)
+at queue scope for publishing and consuming respectively. Use a 30-second
+lock or longer for the worker's ten-second renewal interval. The local
+emulator tests do not verify Azure identity or deployed queue configuration.
 
 ## Execution ownership and recovery
 

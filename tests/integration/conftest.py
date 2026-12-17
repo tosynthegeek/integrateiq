@@ -42,6 +42,8 @@ def empty_database() -> Iterator[Settings]:
         with pytest.MonkeyPatch.context() as env:
             env.setenv("DATABASE_URL", f"postgresql+asyncpg://{LOCAL_SERVER}/{name}")
             env.setenv("APP_ENV", "test")
+            env.setenv("BROKER_BACKEND", "local")
+            env.setenv("SERVICE_BUS_QUEUE", "executions")
             env.setenv("AUTH_BACKEND", "disabled")
             env.setenv("LOCAL_AUTH_TOKENS", "{}")
             env.setenv("APP_DEBUG", "false")

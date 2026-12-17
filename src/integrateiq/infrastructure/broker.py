@@ -29,6 +29,10 @@ class LeaseLost(Exception):
     """The delivery expired or has already been settled."""
 
 
+class BrokerUnavailable(Exception):
+    """An operation failed without a confirmed result from the broker."""
+
+
 class DeadLetterReason(StrEnum):
     INVALID_MESSAGE = "invalid_message"
     UNSUPPORTED_MESSAGE = "unsupported_message"
