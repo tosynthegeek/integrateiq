@@ -1,0 +1,33 @@
+"""Exercise the real local payment simulator from the API container."""
+
+import asyncio
+from uuid import uuid4
+
+import httpx
+
+from integrateiq.connectors.rest import RestConfig, health_check
+from integrateiq.core.config import Settings
+
+
+async def main() -> None:
+    origin = "http://payment-rest:8080"
+    config = RestConfig(name="Payment simulator", base_url=origin)
+    result = await health_check(config, uuid4(), Settings())
+    assert result.healthy, result.reason
+
+    async with httpx.AsyncClient(base_url=origin, trust_env=False) as client:
+        for payment_id, status in [("pay-001", "paid"), ("pay-002", "pending")]:
+            response = await client.get(f"/payments/{payment_id}")
+            assert response.json() == {
+                "payment_id": payment_id,
+                "amount_minor": 12500,
+                "currency": "USD",
+                "status": status,
+            }
+        assert (await client.get("/payments/missing")).status_code == 404
+        assert (await client.post("/payments/pay-001")).status_code == 405
+    print("Payment simulator passed health, lookup and read-only checks")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

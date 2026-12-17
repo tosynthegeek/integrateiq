@@ -22,6 +22,7 @@ ERROR_CODES = {
     403: "permission_denied",
     404: "not_found",
     405: "method_not_allowed",
+    409: "conflict",
     422: "validation_error",
     503: "unavailable",
 }

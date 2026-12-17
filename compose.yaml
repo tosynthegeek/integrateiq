@@ -6,12 +6,27 @@ services:
       APP_ENV: development
       AUTH_BACKEND: ${AUTH_BACKEND:-disabled}
       LOCAL_AUTH_TOKENS:
+      REST_ALLOWED_ORIGINS: '["http://payment-rest:8080"]'
       DATABASE_URL: postgresql+asyncpg://integrateiq:localdev@postgres:5432/integrateiq
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
+
+  payment-rest:
+    build: .
+    profiles: ["demo"]
+    command: ["uvicorn", "payment_rest:app", "--app-dir", "/simulators", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
+    volumes:
+      - ./simulators:/simulators:ro
+    ports:
+      - "127.0.0.1:18080:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
 
   postgres:
     image: postgres:18

@@ -1,17 +1,12 @@
 import json
-from collections.abc import AsyncIterator
 from uuid import UUID, uuid4
 
 import pytest
-import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
-from pydantic import SecretStr
+from httpx import AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from integrateiq.core.config import Settings
-from integrateiq.main import create_app
 from integrateiq.modules.audit.models import AuditEvent
 from integrateiq.modules.identity.models import Organization
 from integrateiq.modules.identity.seed import demo_id, seed
@@ -23,29 +18,6 @@ NORTH, SOUTH = demo_id("north"), demo_id("south")
 
 def auth(subject: str) -> dict[str, str]:
     return {"Authorization": f"Bearer test-secret-{subject}"}
-
-
-@pytest_asyncio.fixture
-async def client(
-    migrated_database: Settings, session: AsyncSession
-) -> AsyncIterator[AsyncClient]:
-    await seed(session)
-    await session.commit()
-    settings = Settings(
-        app_env="test",
-        database_url=migrated_database.database_url,
-        auth_backend="local_dev",
-        local_auth_tokens={
-            name: SecretStr(f"test-secret-{name}")
-            for name in ("alex", "sam", "tay", "unseeded")
-        },
-    )
-    app = create_app(settings)
-    async with (
-        app.router.lifespan_context(app),
-        AsyncClient(transport=ASGITransport(app=app), base_url="http://local") as http,
-    ):
-        yield http
 
 
 @pytest.mark.parametrize("subject", [None, "unknown", "unseeded"])

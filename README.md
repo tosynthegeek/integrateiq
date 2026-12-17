@@ -2,7 +2,8 @@
 
 IntegrateIQ is a multi-tenant integration and workflow orchestration project.
 The current increment provides a FastAPI application, PostgreSQL storage,
-local authentication, organization-scoped permissions and an audit trail.
+local authentication, organization-scoped permissions, an audit trail and
+versioned REST connections with read-only health checks.
 Production identity integration is planned for a later phase.
 
 ## Run with Docker Compose
@@ -48,7 +49,7 @@ curl --fail http://127.0.0.1:8000/health/ready
 ```
 
 Liveness checks whether the API responds. Readiness checks that PostgreSQL
-can query memberships and audit events within two seconds. It returns HTTP 503
+can query memberships, audit events and connection versions within two seconds. It returns HTTP 503
 if the database is unreachable or the required tables are missing. The API
 does not apply migrations on startup.
 
@@ -67,6 +68,8 @@ Environment variables take precedence over the file.
 | `AUTH_BACKEND` | Defaults to `disabled`, so protected routes reject all credentials. Use `local_dev` only in development or test. |
 | `LOCAL_AUTH_TOKENS` | JSON object mapping synthetic user subjects to distinct bearer tokens. Defaults to an empty object. |
 | `DATABASE_URL` | SQLAlchemy `postgresql+asyncpg` URL for the API and Alembic. Defaults to the local Compose database on 127.0.0.1 port 55432. |
+| `REST_ALLOWED_ORIGINS` | JSON list of exact origins. Defaults to empty. The Compose API permits only the payment simulator. |
+| `LOCAL_REST_CREDENTIALS` | Development-only JSON mapping from organization ID to named credentials. Each has an `origin`, `auth_type` and secret `value`. Defaults to an empty object. |
 
 Compose credentials are for local development and tests only. Changing
 `DATABASE_URL` changes where Alembic applies migrations. Confirm the target
@@ -118,6 +121,51 @@ organization, changed field names, timestamp and request correlation ID.
 The database rejects edits to audit history. Memberships referenced by the
 audit trail must be retained. JSON request logs use route templates and the
 response's `X-Correlation-ID` to correlate events.
+
+## Try a REST connection
+
+Start the read-only simulator and run the container smoke test after setting
+up the Compose API above.
+
+```sh
+docker compose up -d --build --wait payment-rest
+docker compose exec -T api python - < tests/smoke_payments.py
+curl --fail http://127.0.0.1:18080/payments/pay-001
+```
+
+The simulator provides a paid payment (`pay-001`) and a pending payment
+(`pay-002`). Unknown IDs return 404. The connection check only calls
+`GET /health`. Workflow payment verification comes in Phase 3.
+
+With local authentication enabled, open [the API docs](http://127.0.0.1:8000/docs),
+authorize with `demo-alex` and get the North Store organization ID from
+`GET /api/v1/me`. Supply that ID as `X-Organization-ID` for each connection
+route. The server checks the caller's admin permission in that organization.
+
+| Method and path | Request |
+| --- | --- |
+| POST `/api/v1/connections` | `{"name":"Payments","base_url":"http://payment-rest:8080","timeout_seconds":5}` |
+| GET `/api/v1/connections` | Optional `limit` (1–100) and `after` (last ID of previous page) |
+| GET `/api/v1/connections/{id}` | Current configuration or `?revision=1` |
+| POST `/api/v1/connections/{id}/test` | No body. Optional `?revision=1` |
+| PATCH `/api/v1/connections/{id}` | `{"expected_revision":1,"timeout_seconds":3}` |
+| PATCH `/api/v1/connections/{id}` | `{"expected_revision":2,"enabled":false}` |
+
+For a host Python API, use `http://127.0.0.1:18080` as the base URL and
+set `REST_ALLOWED_ORIGINS` as shown in `.env.example`. These two simulator
+origins only work in development and test without credentials. Other targets
+require an explicitly approved HTTPS hostname on port 443, without a path,
+port suffix, query or fragment. For a credentialed host connection, send
+`auth_type` (`bearer` or `api_key`) and its `secret_ref`. Credentials must
+match the tenant, authentication type and exact origin. The API stores only
+the reference. API keys use the `X-API-Key` header.
+
+Changes create immutable revisions. A stale edit returns 409. The enabled
+flag always reflects current state, including when inspecting an old revision.
+Disabling blocks new checks across all revisions. An in-flight check may finish.
+Checks have a 1–10 second deadline, reject redirects and return only `healthy`
+and `reason` for completed probes. A second simultaneous check of the same
+connection on one API process returns 409.
 
 ## Verify changes
 

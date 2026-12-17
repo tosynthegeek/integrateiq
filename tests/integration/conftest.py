@@ -8,11 +8,14 @@ import pytest_asyncio
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from integrateiq.core.config import Settings
+from integrateiq.core.config import RestCredential, Settings
 from integrateiq.infrastructure.database import create_engine
 from integrateiq.main import create_app
+from integrateiq.modules.identity.seed import demo_id, seed
 
 # Never take the test database host or name from the developer's environment.
 LOCAL_SERVER = "integrateiq:localdev@127.0.0.1:55432"
@@ -63,3 +66,36 @@ async def session(migrated_database: Settings) -> AsyncIterator[AsyncSession]:
             yield session
     finally:
         await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def client(
+    migrated_database: Settings, session: AsyncSession
+) -> AsyncIterator[AsyncClient]:
+    await seed(session)
+    await session.commit()
+    settings = Settings(
+        app_env="test",
+        database_url=migrated_database.database_url,
+        auth_backend="local_dev",
+        rest_allowed_origins=["http://127.0.0.1:18080", "https://partner.example"],
+        local_rest_credentials={
+            demo_id("north"): {
+                "payments": RestCredential(
+                    origin="https://partner.example",
+                    auth_type="bearer",
+                    value=SecretStr("private-bearer"),
+                )
+            }
+        },
+        local_auth_tokens={
+            name: SecretStr(f"test-secret-{name}")
+            for name in ("alex", "sam", "tay", "unseeded")
+        },
+    )
+    app = create_app(settings)
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://local") as http,
+    ):
+        yield http

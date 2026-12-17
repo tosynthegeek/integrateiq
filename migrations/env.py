@@ -6,6 +6,7 @@ from sqlalchemy.engine import Connection
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure.database import Base, create_engine
 from integrateiq.modules.audit import models as audit_models  # noqa: F401
+from integrateiq.modules.connections import models as connection_models  # noqa: F401
 from integrateiq.modules.identity import models as identity_models  # noqa: F401
 
 

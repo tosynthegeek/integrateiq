@@ -33,7 +33,8 @@ async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
             await session.execute(
                 text(
                     "SELECT 1 FROM memberships UNION ALL "
-                    "SELECT 1 FROM audit_events LIMIT 0"
+                    "SELECT 1 FROM audit_events UNION ALL "
+                    "SELECT 1 FROM connection_versions LIMIT 0"
                 )
             )
     except OSError, SQLAlchemyError, asyncpg.PostgresError, asyncpg.InterfaceError:

@@ -1,0 +1,178 @@
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from integrateiq.connectors.rest import RestConfig, validate_target
+from integrateiq.core.config import Settings
+from integrateiq.modules.audit.models import AuditEvent
+from integrateiq.modules.connections.models import Connection, ConnectionVersion
+
+
+class ConnectionInfo(RestConfig):
+    id: UUID
+    revision: int
+    enabled: bool
+
+
+class Patch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(ge=1, strict=True)
+    enabled: StrictBool | None = None
+    name: str | None = None
+    base_url: str | None = None
+    auth_type: Literal["none", "bearer", "api_key"] | None = None
+    secret_ref: str | None = None
+    timeout_seconds: int | None = Field(default=None, strict=True)
+
+
+class MissingConnection(Exception):
+    pass
+
+
+class StaleRevision(Exception):
+    pass
+
+
+async def load(
+    session: AsyncSession,
+    organization_id: UUID,
+    connection_id: UUID,
+    revision: int | None = None,
+    *,
+    for_update: bool = False,
+) -> tuple[Connection, ConnectionVersion]:
+    connection = await session.get(
+        Connection, (organization_id, connection_id), with_for_update=for_update
+    )
+    if connection is None:
+        raise MissingConnection
+    version = await session.get(
+        ConnectionVersion,
+        (organization_id, connection_id, revision or connection.revision),
+    )
+    if version is None:
+        raise MissingConnection
+    return connection, version
+
+
+def describe(connection: Connection, version: ConnectionVersion) -> ConnectionInfo:
+    return ConnectionInfo.model_validate(
+        {
+            **version.config,
+            "id": connection.id,
+            "revision": version.revision,
+            "enabled": connection.enabled,
+        }
+    )
+
+
+async def list_connections(
+    session: AsyncSession, organization_id: UUID, after: UUID | None, limit: int
+) -> list[ConnectionInfo]:
+    query = (
+        select(Connection, ConnectionVersion)
+        .join(ConnectionVersion)
+        .where(
+            Connection.organization_id == organization_id,
+            ConnectionVersion.revision == Connection.revision,
+        )
+        .order_by(Connection.id)
+        .limit(limit)
+    )
+    if after:
+        query = query.where(Connection.id > after)
+    return [describe(conn, version) for conn, version in await session.execute(query)]
+
+
+def record_revision(
+    session: AsyncSession,
+    connection: Connection,
+    config: RestConfig,
+    actor_id: UUID,
+    correlation_id: UUID,
+    changed: list[str],
+) -> ConnectionInfo:
+    version = ConnectionVersion(
+        organization_id=connection.organization_id,
+        connection_id=connection.id,
+        revision=connection.revision,
+        config=config.model_dump(mode="json"),
+    )
+    session.add(version)
+    session.add(
+        AuditEvent(
+            organization_id=connection.organization_id,
+            actor_id=actor_id,
+            action="connection.created"
+            if connection.revision == 1
+            else "connection.revised",
+            entity_type="connection",
+            entity_id=connection.id,
+            changed_fields=sorted(changed),
+            correlation_id=correlation_id,
+        )
+    )
+    return describe(connection, version)
+
+
+async def register(
+    session: AsyncSession,
+    organization_id: UUID,
+    actor_id: UUID,
+    correlation_id: UUID,
+    config: RestConfig,
+    settings: Settings,
+) -> ConnectionInfo:
+    validate_target(config, organization_id, settings)
+    connection = Connection(organization_id=organization_id)
+    session.add(connection)
+    await session.flush()
+    return record_revision(
+        session,
+        connection,
+        config,
+        actor_id,
+        correlation_id,
+        list(config.model_fields_set),
+    )
+
+
+async def revise(
+    session: AsyncSession,
+    organization_id: UUID,
+    actor_id: UUID,
+    correlation_id: UUID,
+    connection_id: UUID,
+    patch: Patch,
+    settings: Settings,
+) -> ConnectionInfo:
+    connection, prior = await load(
+        session, organization_id, connection_id, for_update=True
+    )
+    if patch.expected_revision != connection.revision:
+        raise StaleRevision
+    changes = patch.model_dump(exclude_unset=True, exclude={"expected_revision"})
+    enabled = changes.pop("enabled", connection.enabled)
+    if enabled is None:
+        raise ValueError("Invalid enabled flag")
+    config = RestConfig.model_validate({**prior.config, **changes})
+    changed = [
+        key
+        for key, value in config.model_dump().items()
+        if prior.config.get(key) != value
+    ]
+    # Disabling must still work if a credential or target has been revoked.
+    if changed or enabled:
+        validate_target(config, organization_id, settings)
+    if enabled != connection.enabled:
+        connection.enabled = enabled
+        changed.append("enabled")
+    if not changed:
+        return describe(connection, prior)
+    connection.revision += 1
+    return record_revision(
+        session, connection, config, actor_id, correlation_id, changed
+    )

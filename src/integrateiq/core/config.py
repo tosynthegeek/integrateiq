@@ -1,9 +1,24 @@
 from typing import Literal, Self
+from uuid import UUID
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
+
+
+class RestCredential(BaseModel):
+    origin: str
+    auth_type: Literal["bearer", "api_key"]
+    value: SecretStr
+
+    @field_validator("value")
+    @classmethod
+    def header_safe(cls, value: SecretStr) -> SecretStr:
+        token = value.get_secret_value()
+        if not token or not token.isascii() or not token.isprintable() or " " in token:
+            raise ValueError("Invalid credential format")
+        return value
 
 
 class Settings(BaseSettings):
@@ -15,6 +30,10 @@ class Settings(BaseSettings):
     app_debug: bool = False
     auth_backend: Literal["disabled", "local_dev"] = "disabled"
     local_auth_tokens: dict[str, SecretStr] = Field(default_factory=dict)
+    rest_allowed_origins: list[str] = Field(default_factory=list)
+    local_rest_credentials: dict[UUID, dict[str, RestCredential]] = Field(
+        default_factory=dict
+    )
     database_url: SecretStr = SecretStr(
         "postgresql+asyncpg://integrateiq:localdev@127.0.0.1:55432/integrateiq"
     )
@@ -26,6 +45,11 @@ class Settings(BaseSettings):
             raise ValueError("APP_DEBUG is allowed only in development and test")
         if not local and (self.auth_backend == "local_dev" or self.local_auth_tokens):
             raise ValueError("Local authentication requires development or test")
+        if not local and (
+            self.local_rest_credentials
+            or any(not url.startswith("https://") for url in self.rest_allowed_origins)
+        ):
+            raise ValueError("Local REST settings require development or test")
         if self.auth_backend == "local_dev":
             tokens = [
                 value.get_secret_value() for value in self.local_auth_tokens.values()
