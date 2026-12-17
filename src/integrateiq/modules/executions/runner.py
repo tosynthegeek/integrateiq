@@ -55,6 +55,9 @@ async def _event(receipt: TriggerEvent, settings: Settings) -> dict[str, Any]:
 async def execute(
     sessions: async_sessionmaker[AsyncSession], settings: Settings, claim: Claim
 ) -> Result:
+    if claim.verification_key:
+        # No writable connector is registered in the payment-only workflow yet.
+        return Result(Outcome.UNKNOWN, error_code="verification_unavailable")
     msg = claim.message
     tenant = msg.organization_id
     async with sessions() as session:

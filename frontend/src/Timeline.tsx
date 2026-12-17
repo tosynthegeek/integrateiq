@@ -43,7 +43,9 @@ export function TimelinePanel({ data, name }: { data: Timeline; name: string }) 
               {step.attempts.map((attempt) => (
                 <div className="attempt" key={attempt.number}>
                   <div className="line">
-                    <strong>Attempt {attempt.number}</strong>
+                    <strong>
+                      Attempt {attempt.number} · {label(attempt.kind)}
+                    </strong>
                     <Status value={attempt.status} />
                   </div>
                   <p>

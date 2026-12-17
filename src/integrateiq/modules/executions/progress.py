@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from integrateiq.modules.executions import effects
 from integrateiq.modules.executions.models import Execution, StepAttempt, StepExecution
 
 
@@ -19,6 +20,7 @@ class StepResult:
     http_status: int | None = None
     output: dict[str, Any] | None = None
     skipped: bool = False
+    external_reference: str | None = None
 
 
 async def _step(
@@ -38,11 +40,23 @@ async def _step(
 
 
 async def begin(
-    session: AsyncSession, run: Execution, step: StepResult, now: datetime, limit: int
+    session: AsyncSession,
+    run: Execution,
+    step: StepResult,
+    now: datetime,
+    limit: int,
+    *,
+    kind: str = "read",
+    operation_key: UUID | None = None,
 ) -> tuple[int, UUID] | None:
+    if run.verification_key and (
+        kind not in ("verify", "reuse") or operation_key != run.verification_key
+    ):
+        raise ValueError("Only verification of the pending effect is allowed")
     row = await _step(session, run, step)
-    if row.attempt_count >= limit:
+    if row.attempt_count >= limit and kind in ("read", "write"):
         return None
+    run.verification_key = operation_key
     row.attempt_count += 1
     row.status = "running"
     row.error_code = None
@@ -54,6 +68,8 @@ async def begin(
             execution_id=run.id,
             step_id=row.step_id,
             number=row.attempt_count,
+            kind=kind,
+            operation_key=operation_key,
             fencing_token=run.fencing_token,
             trace_id=trace_id,
             status="running",
@@ -69,6 +85,8 @@ async def record(
     step: StepResult,
     now: datetime,
     error: str | None,
+    *,
+    uncertain: bool = False,
 ) -> None:
     row = await _step(session, run, step)
     if step.number:
@@ -85,24 +103,37 @@ async def record(
         attempt.finished_at = now
         attempt.http_status = step.http_status
         attempt.error_code = error
-        attempt.status = "failed" if error else "succeeded"
+        attempt.status = (
+            "outcome_unknown" if uncertain else ("failed" if error else "succeeded")
+        )
+        if attempt.operation_key:
+            await effects.settle(session, run, attempt, step.external_reference)
     row.error_code = error
     row.output = step.output
-    row.status = run.status if error else ("skipped" if step.skipped else "succeeded")
+    if uncertain:
+        row.status = "outcome_unknown"
+    else:
+        row.status = (
+            run.status if error else ("skipped" if step.skipped else "succeeded")
+        )
 
 
 async def interrupt(
     session: AsyncSession, keys: list[tuple[UUID, UUID]], now: datetime
-) -> None:
+) -> set[tuple[UUID, UUID]]:
+    """Return interrupted verifications so recovery cannot loop on them."""
     if not keys:
-        return
-    await session.execute(
+        return set()
+    interrupted = await session.execute(
         update(StepAttempt)
         .where(
             tuple_(StepAttempt.organization_id, StepAttempt.execution_id).in_(keys),
             StepAttempt.status == "running",
         )
         .values(status="interrupted", finished_at=now, error_code="lease_expired")
+        .returning(
+            StepAttempt.organization_id, StepAttempt.execution_id, StepAttempt.kind
+        )
     )
     await session.execute(
         update(StepExecution)
@@ -112,3 +143,6 @@ async def interrupt(
         )
         .values(status="interrupted", error_code="lease_expired")
     )
+    return {
+        (org, execution) for org, execution, kind in interrupted if kind == "verify"
+    }

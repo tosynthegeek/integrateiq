@@ -65,6 +65,44 @@ class TriggerEvent(Base):
     )
 
 
+class BusinessEffect(Base):
+    """One logical destination operation, independent of delivery and execution."""
+
+    __tablename__ = "business_effects"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id",
+            "destination_id",
+            "operation",
+            "business_key_hash",
+            name="uq_business_effect",
+        ),
+        CheckConstraint(
+            "octet_length(business_key_hash) = 32 AND octet_length(request_hash) = 32",
+            name="ck_effect_hashes",
+        ),
+        CheckConstraint(
+            "status IN ('unresolved', 'confirmed', 'retryable', 'rejected') AND "
+            "(status = 'confirmed') = (external_reference IS NOT NULL)",
+            name="ck_effect_status",
+        ),
+    )
+
+    organization_id: Mapped[UUID] = mapped_column(
+        ForeignKey("organizations.id"), primary_key=True
+    )
+    operation_key: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    destination_id: Mapped[UUID]
+    operation: Mapped[str]
+    business_key_hash: Mapped[bytes]
+    request_hash: Mapped[bytes]
+    status: Mapped[str]
+    external_reference: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class Execution(Base):
     __tablename__ = "executions"
     __table_args__ = (
@@ -86,6 +124,11 @@ class Execution(Base):
             name="fk_execution_version",
         ),
         CheckConstraint("generation > 0", name="ck_execution_generation"),
+        ForeignKeyConstraint(
+            ["organization_id", "verification_key"],
+            ["business_effects.organization_id", "business_effects.operation_key"],
+            name="fk_execution_verification",
+        ),
         Index("ix_execution_history", "organization_id", "created_at", "id"),
         CheckConstraint(
             "status IN ('pending', 'running', 'retry_wait', 'succeeded', "
@@ -135,6 +178,7 @@ class Execution(Base):
     retry_count: Mapped[int] = mapped_column(server_default="0")
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failure_code: Mapped[str | None]
+    verification_key: Mapped[UUID | None]
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -182,8 +226,19 @@ class StepAttempt(Base):
             name="fk_attempt_step",
         ),
         CheckConstraint("number > 0 AND fencing_token > 0", name="ck_attempt_counts"),
+        ForeignKeyConstraint(
+            ["organization_id", "operation_key"],
+            ["business_effects.organization_id", "business_effects.operation_key"],
+            name="fk_attempt_effect",
+        ),
         CheckConstraint(
-            "status IN ('running', 'succeeded', 'failed', 'interrupted') AND "
+            "kind IN ('read', 'write', 'verify', 'reuse') AND "
+            "(kind = 'read') = (operation_key IS NULL)",
+            name="ck_attempt_kind",
+        ),
+        CheckConstraint(
+            "status IN ('running', 'succeeded', 'failed', 'interrupted', "
+            "'outcome_unknown') AND "
             "(status = 'running') = (finished_at IS NULL)",
             name="ck_attempt_status",
         ),
@@ -193,6 +248,8 @@ class StepAttempt(Base):
     execution_id: Mapped[UUID] = mapped_column(primary_key=True)
     step_id: Mapped[str] = mapped_column(primary_key=True)
     number: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(server_default="read")
+    operation_key: Mapped[UUID | None]
     fencing_token: Mapped[int]
     trace_id: Mapped[UUID]
     status: Mapped[str]

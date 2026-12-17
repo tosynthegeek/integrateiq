@@ -565,10 +565,50 @@ The consumer acknowledges delivery after the result commits.
   locked executions. An expired read lease returns to pending with a fresh
   generation. The sweep also repairs missing due retry messages and ends
   runs that have reached their deadline. It leaves unknown outcomes for
-  review. Automatic recovery currently covers read-only operations.
+  review. Expired writes retain their operation key for verification.
 - Migration `0007` preserves pending executions. Downgrading to `0006`
   requires a database where no execution has been claimed, since that
   schema cannot preserve fencing history.
+
+### Recoverable writes
+
+Migration `0009` adds the business effect ledger and links write attempts to
+it. The execution consumer supports an injected write handler. The integration
+tests use a file-backed fake destination that records every write, including
+duplicates. Published workflows still support only payment reads. The first
+writable connector is planned for Phase 4b.
+
+Two events with different submission keys can describe the same order.
+PostgreSQL reserves a single operation key for each organization, logical
+destination, operation and business key. The reservation stores SHA-256
+digests of the business key and intended content. Changing the content under
+the same identity fails with `effect_conflict`. Connectors must canonicalize
+the business content independently of timestamps, authentication and transport
+formatting. The logical destination ID must stay stable across revisions.
+
+| Evidence | Worker action |
+| --- | --- |
+| First reservation | Commit the intent and attempt before sending. Release database locks before the partner call. |
+| Previously confirmed result | Reuse its reference without sending again. |
+| Proven unsent request | Schedule a bounded retry on the original execution with the same key. A separate event cannot bypass its backoff. |
+| Definitive refusal or exhausted write budget | Stop further sends for that reservation. |
+| Lost response or expired write lease | Dispatch verification only. A matching business key, content and nonempty destination reference establish success. |
+| Missing, conflicting or inconclusive evidence | Stop with `outcome_unknown` and block downstream work. An interrupted verification also stops for review. |
+
+The attempt timeline distinguishes reads, writes, verification and reuse.
+Operation keys, digests, raw content and external references remain private.
+Saving the proof, checkpoint and next dispatch uses one fenced transaction.
+Verification has a separate opportunity even when the last write used the
+entire attempt budget. This conservative policy can leave an execution for
+review if a concurrent lookup happens before the destination exposes its
+record. External guarantees still depend on the partner's idempotency and
+lookup semantics. Downgrading to `0008` is blocked once the ledger has records.
+
+Run the focused tests with the local Compose PostgreSQL service running.
+
+```sh
+uv run --locked pytest tests/integration/test_effects.py
+```
 
 ## Verify changes
 

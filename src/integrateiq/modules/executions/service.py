@@ -27,6 +27,7 @@ class OwnershipLost(Exception):
 
 class Outcome(StrEnum):
     CONTINUE = "continue"
+    VERIFY = "verify"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     RETRY_SAFE = "retry_safe"
@@ -50,6 +51,7 @@ class Claim:
     workflow_version: int
     trigger_event_id: UUID
     deadline: datetime
+    verification_key: UUID | None = None
 
 
 def dispatch(session: AsyncSession, run: Execution, due_at: datetime) -> None:
@@ -96,14 +98,14 @@ async def claim(session: AsyncSession, message: Message, owner: UUID) -> Claim |
         return None
     run, organization_status = row
     if organization_status != "active":
-        _fail(run, "organization_disabled")
+        _stop(run, "organization_disabled")
         return None
     now = await _clock(session)
     if run.next_attempt_at and run.next_attempt_at > now:
         return None
     deadline = run.deadline_at or now + RUN_BUDGET
     if deadline <= now:
-        _fail(run, "deadline_exceeded")
+        _stop(run, "deadline_exceeded")
         return None
     run.status = "running"
     run.next_attempt_at = None
@@ -119,6 +121,7 @@ async def claim(session: AsyncSession, message: Message, owner: UUID) -> Claim |
         run.workflow_version,
         run.trigger_event_id,
         deadline,
+        run.verification_key,
     )
 
 
@@ -163,6 +166,12 @@ def _fail(run: Execution, code: str) -> None:
     run.failure_code = code
 
 
+def _stop(run: Execution, code: str) -> None:
+    _fail(run, code)
+    if run.verification_key:
+        run.status = "outcome_unknown"
+
+
 def retry_delay(policy: RetryPolicy, retries: int, retry_after: timedelta) -> timedelta:
     seconds = min(policy.initial_delay_seconds * 2**retries, policy.max_delay_seconds)
     delay = uniform(seconds / 2, seconds) if policy.jitter else seconds
@@ -171,15 +180,33 @@ def retry_delay(policy: RetryPolicy, retries: int, retry_after: timedelta) -> ti
 
 async def finish(session: AsyncSession, lease: Claim, result: Result) -> None:
     run, now = await owned(session, lease)
+    if result.outcome == Outcome.VERIFY and (
+        not run.verification_key
+        or not result.step
+        or not result.step.number
+        or lease.verification_key is not None
+    ):
+        raise ValueError("Verification requires a new write attempt")
+    if run.verification_key and not (result.step and result.step.number):
+        # A missing adapter or invalid snapshot cannot resolve an outstanding write.
+        _stop(run, result.error_code or "verification_unavailable")
+        return
     await _transition(session, run, now, result)
     if result.step:
-        await progress.record(session, run, result.step, now, result.error_code)
+        await progress.record(
+            session,
+            run,
+            result.step,
+            now,
+            result.error_code,
+            uncertain=result.outcome in (Outcome.UNKNOWN, Outcome.VERIFY),
+        )
 
 
 async def _transition(
     session: AsyncSession, run: Execution, now: datetime, result: Result
 ) -> None:
-    if result.outcome == Outcome.CONTINUE:
+    if result.outcome in (Outcome.CONTINUE, Outcome.VERIFY):
         _release(run)
         run.status = "pending"
         run.generation += 1
@@ -191,15 +218,13 @@ async def _transition(
     if result.outcome in (Outcome.SUCCEEDED, Outcome.UNKNOWN):
         _release(run)
         run.status = result.outcome.value
+        run.failure_code = result.error_code
         return
     if result.outcome != Outcome.RETRY_SAFE:
         raise ValueError("Unsupported outcome")
 
-    version = await session.get(
-        WorkflowVersion, (run.organization_id, run.workflow_id, run.workflow_version)
-    )
-    assert version is not None and run.deadline_at is not None
-    policy = RetryPolicy.model_validate(version.definition["retry_policy"])
+    policy = await retry_policy(session, run)
+    assert run.deadline_at is not None
     # Delivery counts and retries of earlier steps do not consume this step's budget.
     attempt = result.step.number if result.step else run.retry_count + 1
     if attempt >= policy.max_attempts:
@@ -218,8 +243,16 @@ async def _transition(
     dispatch(session, run, now + delay)
 
 
+async def retry_policy(session: AsyncSession, run: Execution) -> RetryPolicy:
+    version = await session.get(
+        WorkflowVersion, (run.organization_id, run.workflow_id, run.workflow_version)
+    )
+    assert version is not None
+    return RetryPolicy.model_validate(version.definition["retry_policy"])
+
+
 async def recover(session: AsyncSession, limit: int = 100) -> int:
-    """Recover expired read executions and repair missing due retry dispatches."""
+    """Requeue reads, preserve verification-only work and repair retry dispatches."""
     has_dispatch = exists().where(
         Outbox.organization_id == Execution.organization_id,
         Outbox.execution_id == Execution.id,
@@ -246,15 +279,16 @@ async def recover(session: AsyncSession, limit: int = 100) -> int:
     if not runs:
         return 0
     now = await _clock(session)
-    await progress.interrupt(
+    interrupted_verifications = await progress.interrupt(
         session, [(r.organization_id, r.id) for r in runs if r.status == "running"], now
     )
     for run in runs:
         if run.deadline_at and run.deadline_at <= now:
-            _fail(run, "deadline_exceeded")
+            _stop(run, "deadline_exceeded")
+        elif (run.organization_id, run.id) in interrupted_verifications:
+            _stop(run, "verification_interrupted")
         elif run.status == "running":
-            # Only read operations exist today. Future writes need reconciliation
-            # of any in-flight intent before they can be dispatched again.
+            # A committed write intent keeps its verification key across redelivery.
             _release(run)
             run.status = "pending"
             run.generation += 1

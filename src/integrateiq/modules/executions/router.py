@@ -40,6 +40,7 @@ class Summary(BaseModel):
 class Attempt(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     number: int
+    kind: str
     status: str
     trace_id: UUID
     http_status: int | None

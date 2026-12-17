@@ -20,6 +20,7 @@ from integrateiq.infrastructure.database import create_engine
 from integrateiq.infrastructure.local_broker import LocalJob
 from integrateiq.main import create_app
 from integrateiq.modules.executions.models import (
+    BusinessEffect,
     Execution,
     Outbox,
     StepAttempt,
@@ -130,3 +131,4 @@ async def sessions(session: AsyncSession) -> AsyncIterator[Sessions]:
         await db.execute(delete(StepAttempt))
         await db.execute(delete(StepExecution))
         await db.execute(delete(Execution))
+        await db.execute(delete(BusinessEffect))

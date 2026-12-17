@@ -4,15 +4,18 @@ import asyncio
 import os
 import sys
 from functools import partial
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+from fake_destination import ORDER, STEP, FakeDestination
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure.broker import Message
 from integrateiq.infrastructure.database import create_engine
 from integrateiq.infrastructure.local_broker import LocalBroker
+from integrateiq.modules.executions import service, writes
 from integrateiq.modules.executions.runner import execute
 from integrateiq.workers.consumer import consume_next
 from integrateiq.workers.publisher import publish_next
@@ -34,6 +37,16 @@ async def crash(stage: str) -> None:
     sessions = async_sessionmaker(create_engine(settings))
     broker = InterruptedBroker(sessions)
     assert await publish_next(sessions, broker)
+    if stage == "after_write":
+        destination = FakeDestination(Path(sys.argv[2]))
+
+        async def write_and_exit(claim: service.Claim) -> service.Result:
+            result = await writes.execute(sessions, claim, STEP, ORDER, destination)
+            assert result.outcome == service.Outcome.SUCCEEDED
+            os._exit(42)
+
+        await consume_next(sessions, broker, uuid4(), write_and_exit)
+        raise AssertionError("Worker did not send the write")
     if stage == "during_read":
         settings.rest_allowed_origins = ["http://127.0.0.1:18080"]
         with patch(
