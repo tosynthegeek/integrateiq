@@ -2,7 +2,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from integrateiq.connectors.rest import RestConfig, validate_target
@@ -176,3 +176,34 @@ async def revise(
     return record_revision(
         session, connection, config, actor_id, correlation_id, changed
     )
+
+
+async def validate_rest_revisions(
+    session: AsyncSession,
+    organization_id: UUID,
+    references: set[tuple[UUID, int]],
+    settings: Settings,
+    *,
+    lock: bool,
+) -> None:
+    """Check all pins in one tenant-scoped query without contacting partners."""
+    query = (
+        select(ConnectionVersion)
+        .join(Connection)
+        .where(
+            ConnectionVersion.organization_id == organization_id,
+            Connection.enabled.is_(True),
+            tuple_(ConnectionVersion.connection_id, ConnectionVersion.revision).in_(
+                references
+            ),
+        )
+    )
+    if lock:
+        query = query.with_for_update(read=True, of=Connection)
+    versions = (await session.scalars(query)).all()
+    if len(versions) != len(references):
+        raise MissingConnection
+    for version in versions:
+        validate_target(
+            RestConfig.model_validate(version.config), organization_id, settings
+        )

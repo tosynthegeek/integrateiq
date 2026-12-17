@@ -153,8 +153,8 @@ def _condition(condition: Condition, allowed: set[str], depth: int = 1) -> None:
             _condition(term, allowed, depth + 1)
 
 
-class MappingPlan(Rule):
-    steps: list[StepRules] = Field(min_length=1, max_length=100)
+class MappingPlan[Step: StepRules = StepRules](Rule):
+    steps: list[Step] = Field(min_length=1, max_length=100)
 
     @model_validator(mode="after")
     def validate_order(self) -> Self:

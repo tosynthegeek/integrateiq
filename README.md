@@ -3,7 +3,8 @@
 IntegrateIQ is a multi-tenant integration and workflow orchestration project.
 The current increment provides a FastAPI application, PostgreSQL storage,
 local authentication, organization-scoped permissions, an audit trail,
-versioned REST connections and a declarative mapping engine.
+versioned REST connections, a declarative mapping engine and workflow
+drafts with fixture previews and immutable publication.
 Production identity integration is planned for a later phase.
 
 ## Run with Docker Compose
@@ -49,7 +50,8 @@ curl --fail http://127.0.0.1:8000/health/ready
 ```
 
 Liveness checks whether the API responds. Readiness checks that PostgreSQL
-can query memberships, audit events and connection versions within two seconds. It returns HTTP 503
+can query identity, audit, connection and workflow tables within two seconds.
+It returns HTTP 503
 if the database is unreachable or the required tables are missing. The API
 does not apply migrations on startup.
 
@@ -227,7 +229,47 @@ Changing the payment ID, paid status, minor-unit amount or currency raises
   enums and constants. Unsupported keywords and external references fail
   during plan validation.
 
-Workflow storage, publishing and the dry-run API are separate from this module.
+## Save, preview and publish a workflow
+
+Use the [API docs](http://127.0.0.1:8000/docs) with the admin token and
+`X-Organization-ID` from the REST connection walkthrough. The following
+requests use a new workflow and a payment connection in the same organization.
+All workflow management routes currently require the `workflows:publish`
+permission.
+
+1. Send `POST /api/v1/workflows` with `{"name":"Verify order payment"}`.
+   The response includes the workflow ID and draft revision 0.
+2. Send `PUT /api/v1/workflows/{id}/draft` using
+   [the payment draft](examples/payment-workflow.json). Replace the all-zero
+   `connection_id` and set `connection_revision` to the revision you reviewed.
+   The first save returns draft revision 1.
+3. Send `POST /api/v1/workflows/{id}/validate` with `{"expected_revision":1}`.
+4. Send `POST /api/v1/workflows/{id}/dry-run` with
+   [the event and payment fixture](examples/payment-preview.json).
+   The payment step should pass. Change the fixture status to `pending`
+   to see the paid-status assertion fail. Validation and previews only
+   read platform state. They make no partner calls and store no fixture data.
+5. Send `POST /api/v1/workflows/{id}/publish` with `{"expected_revision":1}`.
+   Read the snapshot at `GET /api/v1/workflows/{id}/versions/1`.
+
+Use `GET /api/v1/workflows/{id}` to retrieve the editable draft. Include
+its current `draft_revision` as `expected_revision` when saving, validating,
+previewing or publishing. A stale revision returns 409. Resaving unchanged
+content keeps the revision. Republishing the same draft returns the same
+version. Each published version includes its mappings, schemas, conditions,
+assertions, trigger, retry policy and exact connection references. A disabled
+connection blocks validation, preview and publication even for an old pin.
+
+`GET /api/v1/workflows` lists summaries with `limit` and `after` (workflow ID).
+`GET /api/v1/workflows/{id}/versions` lists published versions newest first
+with `limit` and `before` (version number).
+
+This increment supports sequential REST payment lookups using the registered
+`GET /payments/{payment_id}` operation. The mapper supplies the payment ID.
+Use a fixture keyed by step ID for each step that runs. Skipped steps need
+no fixture. The trigger can be `{"type":"manual"}` or
+`{"type":"webhook","event_type":"order.completed"}`. Publication saves
+configuration only. Trigger ingestion and live execution are planned for Phase 3.
 
 ## Verify changes
 

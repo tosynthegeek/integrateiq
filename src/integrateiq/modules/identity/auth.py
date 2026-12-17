@@ -1,14 +1,21 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
 from hmac import compare_digest
-from typing import Annotated
+from typing import Annotated, Any
+from uuid import UUID
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from integrateiq.core.config import Settings
 from integrateiq.modules.identity.models import User
+from integrateiq.modules.identity.permissions import Permission
+from integrateiq.modules.identity.service import (
+    OrganizationUnavailable,
+    PermissionDenied,
+    require_organization_permission,
+)
 
 LOCAL_ISSUER = "integrateiq:local"
 _bearer = HTTPBearer(auto_error=False)
@@ -48,3 +55,28 @@ async def current_user(
 
 
 CurrentUser = Annotated[User, Depends(current_user)]
+
+
+def tenant_access(
+    permission: Permission, *, write: bool = False
+) -> Callable[..., Coroutine[Any, Any, UUID]]:
+    async def authorize(
+        user: CurrentUser,
+        session: Session,
+        x_organization_id: Annotated[UUID, Header()],
+    ) -> UUID:
+        try:
+            await require_organization_permission(
+                session,
+                user.id,
+                x_organization_id,
+                permission,
+                lock="share" if write else None,
+            )
+        except OrganizationUnavailable:
+            raise HTTPException(404, "Organization not found") from None
+        except PermissionDenied:
+            raise HTTPException(403, "Permission denied") from None
+        return x_organization_id
+
+    return authorize

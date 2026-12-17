@@ -10,6 +10,7 @@ from integrateiq.core.http import install_http_handlers
 from integrateiq.infrastructure.database import create_engine, is_ready
 from integrateiq.modules.connections.router import router as connections_router
 from integrateiq.modules.identity.router import router as identity_router
+from integrateiq.modules.workflows.router import router as workflows_router
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -30,6 +31,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_http_handlers(app)
     app.include_router(identity_router)
     app.include_router(connections_router)
+    app.include_router(workflows_router)
 
     @app.get("/health/live", tags=["health"])
     async def liveness() -> dict[str, str]:

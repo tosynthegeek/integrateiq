@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import Select, select
@@ -30,12 +31,12 @@ async def require_organization_permission(
     organization_id: UUID,
     permission: Permission,
     *,
-    for_update: bool = False,
+    lock: Literal["share", "update"] | None = None,
 ) -> Organization:
     query = active_memberships(actor_id).where(Organization.id == organization_id)
-    if for_update:
-        # Keep role and status stable until the mutation and audit commit.
-        query = query.with_for_update()
+    if lock:
+        # Keep role and status stable without serializing unrelated tenant writes.
+        query = query.with_for_update(read=lock == "share")
     result = await session.execute(query)
     row = result.one_or_none()
     if row is None:
@@ -58,7 +59,7 @@ async def rename_organization(
         actor_id,
         organization_id,
         Permission.MANAGE_ORGANIZATION,
-        for_update=True,
+        lock="update",
     )
     if organization.name != name:
         organization.name = name

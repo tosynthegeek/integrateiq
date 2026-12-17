@@ -34,7 +34,9 @@ async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
                 text(
                     "SELECT 1 FROM memberships UNION ALL "
                     "SELECT 1 FROM audit_events UNION ALL "
-                    "SELECT 1 FROM connection_versions LIMIT 0"
+                    "SELECT 1 FROM connection_versions UNION ALL "
+                    "SELECT 1 FROM workflows UNION ALL "
+                    "SELECT 1 FROM workflow_versions LIMIT 0"
                 )
             )
     except OSError, SQLAlchemyError, asyncpg.PostgresError, asyncpg.InterfaceError:

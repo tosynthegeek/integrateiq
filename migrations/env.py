@@ -8,6 +8,7 @@ from integrateiq.infrastructure.database import Base, create_engine
 from integrateiq.modules.audit import models as audit_models  # noqa: F401
 from integrateiq.modules.connections import models as connection_models  # noqa: F401
 from integrateiq.modules.identity import models as identity_models  # noqa: F401
+from integrateiq.modules.workflows import models as workflow_models  # noqa: F401
 
 
 def migrate(connection: Connection) -> None:

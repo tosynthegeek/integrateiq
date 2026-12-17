@@ -1,44 +1,21 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from integrateiq.connectors import rest
 from integrateiq.modules.connections import service
 from integrateiq.modules.connections.service import ConnectionInfo, Patch
-from integrateiq.modules.identity.auth import CurrentUser, Session
+from integrateiq.modules.identity.auth import CurrentUser, Session, tenant_access
 from integrateiq.modules.identity.permissions import Permission
-from integrateiq.modules.identity.service import (
-    OrganizationUnavailable,
-    PermissionDenied,
-    require_organization_permission,
-)
 
 router = APIRouter(prefix="/api/v1/connections", tags=["connections"])
 
 
-async def manager(
-    request: Request,
-    user: CurrentUser,
-    session: Session,
-    x_organization_id: Annotated[UUID, Header()],
-) -> UUID:
-    try:
-        await require_organization_permission(
-            session,
-            user.id,
-            x_organization_id,
-            Permission.MANAGE_CONNECTIONS,
-            for_update=request.method in {"POST", "PATCH"},
-        )
-    except OrganizationUnavailable:
-        raise HTTPException(404, "Organization not found") from None
-    except PermissionDenied:
-        raise HTTPException(403, "Permission denied") from None
-    return x_organization_id
-
-
-Tenant = Annotated[UUID, Depends(manager)]
+Tenant = Annotated[UUID, Depends(tenant_access(Permission.MANAGE_CONNECTIONS))]
+WriteTenant = Annotated[
+    UUID, Depends(tenant_access(Permission.MANAGE_CONNECTIONS, write=True))
+]
 Revision = Annotated[int | None, Query(ge=1, le=2147483647)]
 
 
@@ -55,7 +32,7 @@ async def connections(
 @router.post("", status_code=201)
 async def create_connection(
     config: rest.RestConfig,
-    tenant: Tenant,
+    tenant: WriteTenant,
     user: CurrentUser,
     session: Session,
     request: Request,
@@ -94,7 +71,7 @@ async def get_connection(
 async def update_connection(
     connection_id: UUID,
     patch: Patch,
-    tenant: Tenant,
+    tenant: WriteTenant,
     user: CurrentUser,
     session: Session,
     request: Request,
