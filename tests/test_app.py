@@ -15,6 +15,8 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("APP_ENV", raising=False)
     monkeypatch.delenv("APP_DEBUG", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("AUTH_BACKEND", raising=False)
+    monkeypatch.delenv("LOCAL_AUTH_TOKENS", raising=False)
 
 
 def test_defaults_boot_without_external_services() -> None:
@@ -34,7 +36,11 @@ def test_readiness_failure_does_not_affect_liveness() -> None:
         ):
             response = client.get("/health/ready")
             assert response.status_code == 503
-            assert response.json() == {"detail": "Database unavailable"}
+            assert response.json() == {
+                "code": "unavailable",
+                "message": "Database unavailable",
+                "correlation_id": response.headers["X-Correlation-ID"],
+            }
         assert client.get("/health/live").status_code == 200
 
 
@@ -82,3 +88,34 @@ def test_invalid_settings_stop_startup(
     monkeypatch.setenv(name, value)
     with pytest.raises(ValidationError):
         create_app()
+
+
+def test_auth_is_opt_in() -> None:
+    with TestClient(create_app()) as client:
+        response = client.get("/api/v1/me", headers={"Authorization": "Bearer alex"})
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"] == "Bearer"
+        assert response.json()["code"] == "authentication_required"
+
+
+@pytest.mark.parametrize("profile", ["staging", "production"])
+def test_local_auth_cannot_run_outside_development(
+    profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("APP_ENV", profile)
+    monkeypatch.setenv("AUTH_BACKEND", "local_dev")
+    monkeypatch.setenv("LOCAL_AUTH_TOKENS", '{"alex":"sample-value"}')
+    with pytest.raises(ValidationError, match="Local authentication") as exc:
+        create_app()
+    assert "sample-value" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "tokens", ["{}", '{"a":""}', '{"a":"one two"}', '{"a":"same", "b":"same"}']
+)
+def test_invalid_local_credentials_rejected(
+    tokens: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOCAL_AUTH_TOKENS", tokens)
+    with pytest.raises(ValidationError):
+        Settings(auth_backend="local_dev")

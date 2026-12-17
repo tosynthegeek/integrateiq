@@ -4,6 +4,8 @@ services:
     profiles: ["app"]
     environment:
       APP_ENV: development
+      AUTH_BACKEND: ${AUTH_BACKEND:-disabled}
+      LOCAL_AUTH_TOKENS:
       DATABASE_URL: postgresql+asyncpg://integrateiq:localdev@postgres:5432/integrateiq
     ports:
       - "127.0.0.1:8000:8000"

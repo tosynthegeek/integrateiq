@@ -1,9 +1,9 @@
 # IntegrateIQ
 
 IntegrateIQ is a multi-tenant integration and workflow orchestration project.
-The current increment provides a FastAPI application, health checks and
-PostgreSQL storage for organizations, users and memberships. Authentication
-and authorization are scheduled for a later increment.
+The current increment provides a FastAPI application, PostgreSQL storage,
+local authentication, organization-scoped permissions and an audit trail.
+Production identity integration is planned for a later phase.
 
 ## Run with Docker Compose
 
@@ -48,8 +48,8 @@ curl --fail http://127.0.0.1:8000/health/ready
 ```
 
 Liveness checks whether the API responds. Readiness checks that PostgreSQL
-can query the memberships table within two seconds. It returns HTTP 503
-if the database is unreachable or the initial migration is missing. The API
+can query memberships and audit events within two seconds. It returns HTTP 503
+if the database is unreachable or the required tables are missing. The API
 does not apply migrations on startup.
 
 Stop the API with Ctrl+C. Use `docker compose stop postgres` to stop the
@@ -64,11 +64,60 @@ Environment variables take precedence over the file.
 | --- | --- |
 | `APP_ENV` | Defaults to `development`. Also accepts `test`, `staging` and `production`. |
 | `APP_DEBUG` | Defaults to false. Allowed only in development and test. |
+| `AUTH_BACKEND` | Defaults to `disabled`, so protected routes reject all credentials. Use `local_dev` only in development or test. |
+| `LOCAL_AUTH_TOKENS` | JSON object mapping synthetic user subjects to distinct bearer tokens. Defaults to an empty object. |
 | `DATABASE_URL` | SQLAlchemy `postgresql+asyncpg` URL for the API and Alembic. Defaults to the local Compose database on 127.0.0.1 port 55432. |
 
 Compose credentials are for local development and tests only. Changing
 `DATABASE_URL` changes where Alembic applies migrations. Confirm the target
 before running migration commands.
+
+## Try local authentication
+
+After migrating, seed the two demo organizations with the command for your setup.
+Rerunning it preserves existing names and roles.
+
+```sh
+# Docker Compose
+docker compose run --rm api python -m integrateiq.modules.identity.seed
+
+# Or local Python
+uv run --locked python -m integrateiq.modules.identity.seed
+```
+
+Set these values in your ignored `.env` file. These public example tokens
+are for local testing only. Keep the server bound to localhost.
+
+```dotenv
+AUTH_BACKEND=local_dev
+LOCAL_AUTH_TOKENS='{"alex":"demo-alex","sam":"demo-sam","tay":"demo-tay"}'
+```
+
+Restart the local Python process or run `docker compose up -d --wait api`.
+Keep tokens in the authorization header. Omit them from URLs.
+
+```sh
+curl -i -H "Authorization: Bearer demo-alex" http://127.0.0.1:8000/api/v1/me
+```
+
+| Subject | North Store | South Store |
+| --- | --- | --- |
+| alex | Admin | Viewer |
+| sam | Operator | No access |
+| tay | No access | Admin |
+
+`GET /api/v1/me` lists active memberships and permissions separately for
+each organization. To rename a store, send `PATCH /api/v1/organizations/{id}`
+with the organization ID from the profile and JSON such as `{"name":"North Shop"}`.
+Only that organization's admins can rename it. Missing or invalid credentials
+return 401, insufficient permissions return 403, and an inaccessible or disabled
+organization returns 404.
+
+Each rename and its audit event commit together. The event stores the actor,
+organization, changed field names, timestamp and request correlation ID.
+The database rejects edits to audit history. Memberships referenced by the
+audit trail must be retained. JSON request logs use route templates and the
+response's `X-Correlation-ID` to correlate events.
 
 ## Verify changes
 

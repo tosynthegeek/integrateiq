@@ -29,8 +29,13 @@ def create_engine(settings: Settings) -> AsyncEngine:
 async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
     try:
         async with asyncio.timeout(2), sessions() as session:
-            # Also fail readiness before the initial migration has been applied.
-            await session.execute(text("SELECT 1 FROM memberships LIMIT 0"))
+            # Resolve the required tables without reading any tenant data.
+            await session.execute(
+                text(
+                    "SELECT 1 FROM memberships UNION ALL "
+                    "SELECT 1 FROM audit_events LIMIT 0"
+                )
+            )
     except OSError, SQLAlchemyError, asyncpg.PostgresError, asyncpg.InterfaceError:
         return False
     return True

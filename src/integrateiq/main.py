@@ -6,7 +6,9 @@ from fastapi import FastAPI, HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from integrateiq.core.config import Settings
+from integrateiq.core.http import install_http_handlers
 from integrateiq.infrastructure.database import create_engine, is_ready
+from integrateiq.modules.identity.router import router as identity_router
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -22,6 +24,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await engine.dispose()
 
     app = FastAPI(title="IntegrateIQ", debug=config.app_debug, lifespan=lifespan)
+    app.state.settings = config
+    install_http_handlers(app)
+    app.include_router(identity_router)
 
     @app.get("/health/live", tags=["health"])
     async def liveness() -> dict[str, str]:
@@ -37,4 +42,4 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def main() -> None:
-    uvicorn.run(create_app(), host="127.0.0.1", port=8000)
+    uvicorn.run(create_app(), host="127.0.0.1", port=8000, access_log=False)
