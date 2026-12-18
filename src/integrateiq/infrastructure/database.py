@@ -32,7 +32,7 @@ async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
             # Resolve the required tables without reading any tenant data.
             await session.execute(
                 text(
-                    "SELECT 1 FROM memberships UNION ALL "
+                    "SELECT revision FROM memberships WHERE active UNION ALL "
                     "SELECT 1 FROM audit_events UNION ALL "
                     "SELECT 1 FROM connection_versions UNION ALL "
                     "SELECT 1 FROM workflows UNION ALL "
@@ -55,7 +55,7 @@ async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
                     "SELECT 1 FROM business_effects UNION ALL "
                     "SELECT 1 FROM step_executions UNION ALL "
                     "SELECT 1 FROM step_attempts WHERE connector IS NULL UNION ALL "
-                    "SELECT 1 FROM outbox UNION ALL "
+                    "SELECT 1 FROM outbox WHERE dead_lettered_at IS NULL UNION ALL "
                     "SELECT 1 FROM local_jobs LIMIT 0"
                 )
             )

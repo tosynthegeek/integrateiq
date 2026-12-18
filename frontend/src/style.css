@@ -564,6 +564,7 @@ dialog .actions {
 }
 
 .tabs {
+  flex-wrap: wrap;
   padding-top: 16px;
 }
 .tabs button[aria-pressed="true"] {
@@ -622,4 +623,16 @@ dialog .actions {
 .recovery textarea {
   width: 100%;
   min-height: 6em;
+}
+
+.operations .summary {
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.operations button {
+  flex-shrink: 0;
+}
+.operations .summary .actions,
+.operations .summary > button {
+  margin-top: 12px;
 }

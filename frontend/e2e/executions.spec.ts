@@ -185,3 +185,27 @@ test("an admin previews a corrected mapping and explicitly queues recovery", asy
   await panel.getByRole("button", { name: "Apply and queue" }).click();
   await expect(panel.locator(".recovery")).toContainText("Succeeded");
 });
+
+test("admin revokes and restores membership, viewer sees only delivery history", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, "alex");
+  const org = page.getByLabel("Organization");
+  await org.selectOption({ label: "North Store" });
+  await page.getByRole("button", { name: "Operations", exact: true }).click();
+  const members = page.getByRole("region", { name: "Members" });
+  const sam = members.locator("form").filter({ hasText: "Sam ·" });
+  await expect(sam).toContainText("Sam · Operator");
+  page.on("dialog", (d) => d.accept());
+  await sam.getByLabel("Role for Sam").selectOption("");
+  await sam.getByRole("button", { name: "Save" }).click();
+  await expect(sam).toContainText("Revoked");
+  await sam.getByLabel("Role for Sam").selectOption("operator");
+  await sam.getByRole("button", { name: "Restore" }).click();
+  await expect(sam).toContainText("Sam · Operator");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await org.selectOption({ label: "South Store" });
+  await expect(members).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Dead letters" })).toContainText("No dead letters");
+});

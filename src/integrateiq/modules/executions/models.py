@@ -34,7 +34,7 @@ class TriggerEvent(Base):
             name="fk_trigger_actor",
         ),
         CheckConstraint(
-            "(kind IN ('manual','repair') AND actor_id IS NOT NULL "
+            "(kind IN ('manual','repair','gateway') AND actor_id IS NOT NULL "
             "AND event_type IS NULL) OR "
             "(kind = 'webhook' AND actor_id IS NULL AND event_type IS NOT NULL) OR "
             "(kind = 'schedule' AND actor_id IS NULL AND event_type IS NULL)",
@@ -313,6 +313,20 @@ class Outbox(Base):
             name="uq_outbox_dispatch",
         ),
         CheckConstraint("generation > 0 AND attempts >= 0", name="ck_outbox_counts"),
+        CheckConstraint(
+            "(dead_lettered_at IS NULL)=(dead_letter_reason IS NULL) AND "
+            "(dead_lettered_at IS NULL)=(delivery_count IS NULL) AND "
+            "delivery_count>=0 AND "
+            "(redriven_at IS NULL OR dead_lettered_at IS NOT NULL)",
+            name="ck_dispatch_dead_letter",
+        ),
+        Index(
+            "ix_dispatch_dead_letters",
+            "organization_id",
+            "dead_lettered_at",
+            "id",
+            postgresql_where=text("dead_lettered_at IS NOT NULL"),
+        ),
         Index(
             "ix_outbox_due",
             "due_at",
@@ -332,3 +346,7 @@ class Outbox(Base):
     claim_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attempts: Mapped[int] = mapped_column(default=0)
+    dead_lettered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dead_letter_reason: Mapped[str | None]
+    delivery_count: Mapped[int | None]
+    redriven_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

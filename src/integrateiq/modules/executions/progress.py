@@ -129,7 +129,11 @@ async def record(
 
 
 async def interrupt(
-    session: AsyncSession, keys: list[tuple[UUID, UUID]], now: datetime
+    session: AsyncSession,
+    keys: list[tuple[UUID, UUID]],
+    now: datetime,
+    *,
+    code: str = "lease_expired",
 ) -> set[tuple[UUID, UUID]]:
     """Return interrupted verifications so recovery cannot loop on them."""
     if not keys:
@@ -140,7 +144,7 @@ async def interrupt(
             tuple_(StepAttempt.organization_id, StepAttempt.execution_id).in_(keys),
             StepAttempt.status == "running",
         )
-        .values(status="interrupted", finished_at=now, error_code="lease_expired")
+        .values(status="interrupted", finished_at=now, error_code=code)
         .returning(
             StepAttempt.organization_id, StepAttempt.execution_id, StepAttempt.kind
         )
@@ -151,7 +155,7 @@ async def interrupt(
             tuple_(StepExecution.organization_id, StepExecution.execution_id).in_(keys),
             StepExecution.status == "running",
         )
-        .values(status="interrupted", error_code="lease_expired")
+        .values(status="interrupted", error_code=code)
     )
     return {
         (org, execution) for org, execution, kind in interrupted if kind == "verify"

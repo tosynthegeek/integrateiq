@@ -13,7 +13,11 @@ def active_memberships(user_id: UUID) -> Select[Organization, str]:
     return (
         select(Organization, Membership.role)
         .join(Membership)
-        .where(Membership.user_id == user_id, Organization.status == "active")
+        .where(
+            Membership.user_id == user_id,
+            Membership.active,
+            Organization.status == "active",
+        )
     )
 
 

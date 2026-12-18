@@ -1,4 +1,4 @@
-"""Reserve a receipt, pin a published version and enqueue the initial dispatch."""
+"""Reserve a receipt and pin the published version before dispatch or inline work."""
 
 import asyncio
 from dataclasses import dataclass
@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from integrateiq.connectors.soap import OrderId
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure import payloads
 from integrateiq.modules.executions.models import Execution, TriggerEvent
@@ -18,7 +19,12 @@ from integrateiq.modules.identity.models import Organization
 from integrateiq.modules.mapping.contracts import MappingError, validate_record
 from integrateiq.modules.triggers.inputs import INLINE_LIMIT, encode
 from integrateiq.modules.workflows.models import Workflow, WorkflowVersion
-from integrateiq.modules.workflows.schemas import Definition, Webhook
+from integrateiq.modules.workflows.schemas import (
+    Definition,
+    GatewayPayment,
+    PaymentLookup,
+    Webhook,
+)
 
 
 class WorkflowUnavailable(Exception):
@@ -41,9 +47,12 @@ class Submission:
     event_type: str | None = None
     expected_version: int | None = None
     scheduled: bool = False
+    gateway: bool = False
 
     @property
     def kind(self) -> str:
+        if self.gateway:
+            return "gateway"
         if self.scheduled:
             return "schedule"
         return "webhook" if self.endpoint_id else "manual"
@@ -69,6 +78,11 @@ async def _original(
         execution.workflow_id != request.workflow_id
         or event_type != request.event_type
         or original_hash != digest
+        or (
+            request.gateway
+            and request.expected_version is not None
+            and execution.workflow_version != request.expected_version
+        )
     ):
         raise SubmissionConflict
     return execution
@@ -78,7 +92,7 @@ async def accept(
     session: AsyncSession, settings: Settings, request: Submission
 ) -> Execution:
     tenant = request.tenant
-    if request.kind != "manual":
+    if request.kind not in ("manual", "gateway"):
         # Manual access already locks the caller's active membership and tenant.
         organization = await session.get(
             Organization, tenant, with_for_update={"read": True}
@@ -135,6 +149,13 @@ async def accept(
         raise SubmissionConflict
     if isinstance(trigger, Webhook) and trigger.event_type != request.event_type:
         raise MappingError("event_type")
+    if request.gateway:
+        if isinstance(definition.steps[0].operation, PaymentLookup):
+            GatewayPayment.model_validate(request.event)
+        else:
+            if set(request.event) != {"order_id"}:
+                raise ValueError("Expected an order ID")
+            OrderId.model_validate({"PurchaseOrderID": request.event["order_id"]})
     for step in definition.steps:
         validate_record(request.event, step.mapping.source_schema, "source")
 
@@ -158,6 +179,7 @@ async def accept(
     )
     session.add(execution)
     await session.flush()
-    dispatch(session, execution, execution.created_at)
-    await session.flush()
+    if not request.gateway:
+        dispatch(session, execution, execution.created_at)
+        await session.flush()
     return execution

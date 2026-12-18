@@ -3,13 +3,30 @@ export type Membership = {
   role: string;
   permissions: string[];
 };
-export type Profile = { display_name: string; memberships: Membership[] };
+export type Member = {
+  user_id: string;
+  display_name: string;
+  role: string;
+  active: boolean;
+  revision: number;
+};
+export type DeadLetter = {
+  id: string;
+  execution_id: string;
+  generation: number;
+  reason: string;
+  deliveries: number;
+  recorded_at: string;
+  redriven_at: string | null;
+  can_redrive: boolean;
+};
+export type Profile = { id: string; display_name: string; memberships: Membership[] };
 export type Workflow = {
   id: string;
   name: string;
   version: number;
   payment_only: boolean;
-  trigger: "manual" | "webhook" | "schedule";
+  trigger: "manual" | "webhook" | "schedule" | "gateway";
 };
 export type Run = {
   id: string;
@@ -121,6 +138,22 @@ export function client(token: string, tenant?: string) {
     return response.json();
   }
   return {
+    members: (after: string, signal: AbortSignal) =>
+      request<Member[]>(`members?limit=11${after ? `&after=${after}` : ""}`, { signal }),
+    changeMember: (id: string, role: string, revision: number) =>
+      request<Member>(`members/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: role || null, expected_revision: revision }),
+      }),
+    letters: (after: string, signal: AbortSignal) =>
+      request<DeadLetter[]>(`dead-letters?limit=11${after ? `&after=${after}` : ""}`, { signal }),
+    redrive: (letter: DeadLetter) =>
+      request<DeadLetter>(`dead-letters/${letter.id}/redrive`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_generation: letter.generation }),
+      }),
     proposals: (id: string, number: number, signal: AbortSignal) =>
       request<Proposal[]>(`proposals?incident_id=${id}&occurrence=${number}`, { signal }),
     propose: (incident: Incident, number: number, fixtures: unknown) =>

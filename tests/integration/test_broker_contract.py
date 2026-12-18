@@ -12,7 +12,8 @@ import pytest_asyncio
 from azure.servicebus import ServiceBusSubQueue
 from azure.servicebus.aio import ServiceBusClient
 from httpx import AsyncClient
-from workflow_helpers import Sessions, submit
+from sqlalchemy import select
+from workflow_helpers import Sessions, headers, submit
 
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure.broker import (
@@ -27,9 +28,13 @@ from integrateiq.infrastructure.service_bus import (
     ServiceBusBroker,
     decode,
 )
+from integrateiq.modules.audit.models import AuditEvent
+from integrateiq.modules.executions import service
 from integrateiq.modules.executions.service import Claim, Outcome, Result
+from integrateiq.modules.identity.seed import demo_id
 from integrateiq.workers.__main__ import open_broker
 from integrateiq.workers.consumer import consume_next
+from integrateiq.workers.dead_letters import scan
 from integrateiq.workers.publisher import publish_next
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -153,3 +158,52 @@ async def test_delayed_availability(
     delivery = await receive(broker)
     assert delivery.message == scheduled
     await broker.acknowledge(delivery)
+
+
+async def test_inspect_and_redrive_exact_dispatch(
+    client: AsyncClient, sessions: Sessions, broker: Broker
+) -> None:
+    msg = await submit(client, sessions)
+    assert await publish_next(sessions, broker)
+    delivery = await receive(broker)
+    await broker.dead_letter(delivery, DeadLetterReason.DELIVERY_LIMIT)
+    if isinstance(broker, ServiceBusBroker):
+        settings = Settings(
+            app_env="test", broker_backend="emulator", service_bus_queue=QUEUE
+        )
+        assert await scan(settings, sessions) > 0
+        await scan(settings, sessions)
+    root = "/api/v1/dead-letters"
+    [letter] = (await client.get(root)).json()
+    assert letter["can_redrive"] and letter["id"] == str(msg.message_id)
+    assert (await client.get(root, headers=headers("tay", "south"))).json() == []
+    route = root + "/" + letter["id"] + "/redrive"
+    body = {"expected_generation": 1}
+    assert (
+        await client.post(route, json=body, headers=headers("sam"))
+    ).status_code == 403
+    assert (
+        await client.post(route, json=body, headers=headers("tay", "south"))
+    ).status_code == 404
+    assert (
+        await client.post(route, json={**body, "execution_id": str(uuid4())})
+    ).status_code == 422
+    assert (
+        await client.post(route, json={"expected_generation": 2})
+    ).status_code == 409
+    results = await asyncio.gather(*(client.post(route, json=body) for _ in range(3)))
+    assert sorted(r.status_code for r in results) == [202, 409, 409]
+    assert await publish_next(sessions, broker)
+    retry = await receive(broker)
+    assert (
+        retry.message.execution_id == msg.execution_id and retry.message.generation == 2
+    )
+    assert retry.message.message_id != msg.message_id
+    await broker.acknowledge(retry)
+    async with sessions() as db:
+        assert await service.claim(db, msg, uuid4()) is None
+        assert await db.scalar(
+            select(AuditEvent.actor_id).filter_by(
+                entity_id=msg.message_id, action="dispatch.redriven"
+            )
+        ) == demo_id("alex")

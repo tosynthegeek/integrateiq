@@ -1,7 +1,14 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, UniqueConstraint, func
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from integrateiq.infrastructure.database import Base
@@ -39,6 +46,7 @@ class Membership(Base):
         CheckConstraint(
             "role IN ('admin', 'operator', 'viewer')", name="ck_memberships_role"
         ),
+        CheckConstraint("revision > 0", name="ck_membership_revision"),
     )
 
     organization_id: Mapped[UUID] = mapped_column(
@@ -48,3 +56,5 @@ class Membership(Base):
         ForeignKey("users.id"), primary_key=True, index=True
     )
     role: Mapped[str]
+    active: Mapped[bool] = mapped_column(server_default=text("true"))
+    revision: Mapped[int] = mapped_column(server_default="1")

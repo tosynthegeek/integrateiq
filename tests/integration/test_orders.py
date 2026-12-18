@@ -21,8 +21,10 @@ from workflow_helpers import (
 
 from integrateiq.connectors.soap import OrderReceipt, Orders
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure.broker import DeadLetterReason
 from integrateiq.infrastructure.local_broker import LocalBroker
 from integrateiq.workers.__main__ import poll
+from integrateiq.workers.publisher import publish_next
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 live = pytest.mark.skipif(
@@ -218,6 +220,22 @@ async def test_create_and_explicit_lookup(
     await tick(sessions, app_settings)
     assert (await client.get(run)).json()["failure_code"] == "order_not_found"
 
+    draft.update(expected_revision=2)
+    draft["definition"]["trigger"] = {"type": "gateway"}
+    await save(client, url, draft)
+    response = await client.post(url + "/publish", json={"expected_revision": 3})
+    assert response.status_code == 200
+    response = await client.post(
+        "/api/v1/gateway/" + url.split("/")[-1],
+        headers={"Idempotency-Key": "lookup"},
+        json={"order_id": order_id},
+    )
+    assert response.status_code == 200, response.text
+    output = response.json()["output"]
+    assert output["PurchaseOrderID"] == order_id and output["Reference"]
+    assert "CustomerName" not in output
+    assert await stats(order_id) == {"creates": 1, "orders": 1, "lookups": 2}
+
 
 def add_lookup(draft: dict[str, Any]) -> None:
     steps = draft["definition"]["steps"]
@@ -234,6 +252,32 @@ def add_lookup(draft: dict[str, Any]) -> None:
             },
         }
     )
+
+
+@live
+@pytest.mark.parametrize("drop", [False, True])
+async def test_redrive_after_order_never_repeats_a_write(
+    client: AsyncClient, sessions: Sessions, app_settings: Settings, drop: bool
+) -> None:
+    url, draft = await setup_orders(client, app_settings)
+    if not drop:
+        add_lookup(draft)
+    await publish(client, url, draft)
+    order_id = ("DROP-" if drop else "PO-") + uuid4().hex
+    run = await submit(client, url, {**preview()["event"], "order_id": order_id})
+    await tick(sessions, app_settings, 2)
+    broker = LocalBroker(sessions)
+    assert await publish_next(sessions, broker)
+    delivery = await broker.receive()
+    assert delivery
+    await broker.dead_letter(delivery, DeadLetterReason.DELIVERY_LIMIT)
+    path = f"/api/v1/dead-letters/{delivery.message.message_id}/redrive"
+    command = {"expected_generation": delivery.message.generation}
+    assert (await client.post(path, json=command)).status_code == 202
+    await tick(sessions, app_settings)
+    assert (await client.get(run)).json()["status"] == "succeeded"
+    assert (await client.post(path, json=command)).status_code == 409
+    assert await stats(order_id) == {"orders": 1, "creates": 1, "lookups": 1}
 
 
 @live

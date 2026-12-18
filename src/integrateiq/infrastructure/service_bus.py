@@ -169,7 +169,7 @@ class ServiceBusBroker:
 
 
 @asynccontextmanager
-async def open_service_bus(settings: Settings) -> AsyncIterator[ServiceBusBroker]:
+async def open_client(settings: Settings) -> AsyncIterator[ServiceBusClient]:
     async with AsyncExitStack() as stack:
         if settings.broker_backend == "emulator":
             client = ServiceBusClient.from_connection_string(
@@ -187,6 +187,12 @@ async def open_service_bus(settings: Settings) -> AsyncIterator[ServiceBusBroker
         else:
             raise ValueError("Service Bus backend required")
         await stack.enter_async_context(client)
+        yield client
+
+
+@asynccontextmanager
+async def open_service_bus(settings: Settings) -> AsyncIterator[ServiceBusBroker]:
+    async with open_client(settings) as client:
         yield ServiceBusBroker(
             client.get_queue_sender(settings.service_bus_queue),
             client.get_queue_receiver(

@@ -6,6 +6,7 @@ local authentication, organization-scoped permissions, an audit trail,
 versioned REST, SOAP, PostgreSQL, SQL Server and SFTP connections, declarative mappings, drafts
 with fixture previews and immutable publication, and durable submission
 through manual requests, signed webhooks and recurring UTC schedules.
+The [synchronous gateway](#call-a-published-gateway) runs registered reads inline.
 A separate worker publishes
 pending work to the local PostgreSQL queue or Azure Service Bus, verifies
 payments, creates ERP purchase orders, records them in a separate accounting
@@ -23,7 +24,8 @@ submits manual payment checks and shows execution and attempt history.
 linked evidence and audited operator actions.
 The API supports audited cancellation, same-version resume and linked replay.
 Operators can [request a repair or corrected execution](#approve-a-repair-or-correction)
-from the incident dashboard.
+from the incident dashboard. The [Operations tab](#manage-access-and-dead-letters)
+shows delivery failures and lets admins manage access and redrive eligible messages.
 Production identity integration is planned for a later phase.
 
 ## Run the signed order demo
@@ -580,6 +582,37 @@ curl -i "http://127.0.0.1:8000/api/v1/workflows/$WORKFLOW_ID/executions" \
   -d '{"payment_id":"pay-001","total_minor":12500,"currency":"USD"}'
 ```
 
+### Call a published gateway
+
+Apply migration `0016` and restart the API and workers. Follow the payment
+publication steps with a new workflow and set `definition.trigger` to
+`{"type":"gateway"}`. Use its workflow UUID as the operation ID. Admins
+and operators can call one unconditional payment read or SOAP
+`GetPurchaseOrder` lookup. The published workflow fixes the connection,
+operation and mapping. Requests cannot supply a destination.
+
+```sh
+curl -i "http://127.0.0.1:8000/api/v1/gateway/$WORKFLOW_ID" \
+  -H "Authorization: Bearer demo-sam" \
+  -H "X-Organization-ID: $ORGANIZATION_ID" \
+  -H "Idempotency-Key: check-42" \
+  -H "Expected-Version: 1" \
+  -H "Content-Type: application/json" \
+  -d '{"payment_id":"pay-001","total_minor":12500,"currency":"USD"}'
+```
+
+A SOAP lookup takes `{"order_id":"PO-42"}` and omits customer names from the
+reply. The JSON limit is 64 KiB. The inline execution has a five-second budget
+and one attempt. Successful reads return 200, failed reads 502 and timeouts
+504. The reply includes the execution ID and, once an attempt starts, a trace ID.
+
+If the reply is lost, repeat the same request with the same key and identity.
+The key is scoped to the organization, operation and caller. An in-flight
+duplicate returns 202. A completed request returns its recorded outcome.
+A changed payload or conflicting optional `Expected-Version` returns 409.
+The worker expires abandoned calls without resending them. Use a fresh key
+only for a deliberate new read.
+
 ### Local signed webhook
 
 Publish a workflow with `{"type":"webhook","event_type":"order.completed"}`.
@@ -905,7 +938,7 @@ provide a cross-system snapshot or perform repairs.
 
 ## Triage incidents
 
-Upgrade PostgreSQL to migration `0015` and restart the API and workers.
+Upgrade PostgreSQL to migration `0016` and restart the API and workers.
 Incident collection begins with new terminal failures, exhausted retries,
 unknown outcomes and reconciliation findings. Existing history stays as-is.
 
@@ -963,7 +996,7 @@ the age of the oldest unfinished scan. Both lags are in seconds.
 
 ## Approve a repair or correction
 
-Apply migration `0015` and restart the API and execution workers together.
+Apply migration `0016` and restart the API and execution workers together.
 In **Incidents**, expand **View evidence** on an open or acknowledged
 occurrence. An operator or admin can preview and request a plan. An admin
 reviews the version, carried steps and possible writes, then confirms
@@ -1028,6 +1061,34 @@ refresh the evidence and review the plan again.
 | `GET /proposals?incident_id={id}&occurrence=1` | Latest 20 plans for that occurrence, newest first. |
 | `POST /proposals/{id}/approve` | Send `{"expected_revision":1}`. Approval moves the proposal to revision 2. |
 | `POST /proposals/{id}/apply` | Send `{"expected_revision":2}`. HTTP 202 includes the queued `execution_id`. Track it under `GET /executions/{id}`. |
+
+## Manage access and dead letters
+
+After migration `0016`, open **Operations** in the dashboard. All routes below
+require a bearer token and `X-Organization-ID`. List routes take `limit` (1–100)
+and `after` (the last row's UUID).
+
+- Admins can list memberships with `GET /api/v1/members` and change them with
+  `PUT /api/v1/members/{user_id}`. Send `{"role":"operator","expected_revision":0}`
+  to add an existing user. For edits, send the current revision and one of
+  `viewer`, `operator`, `admin` or `null`. A null role revokes access and keeps
+  history. A role restores it. The last active admin cannot be removed.
+- All members can inspect `GET /api/v1/dead-letters`. Admins can send
+  `POST /api/v1/dead-letters/{id}/redrive` with the displayed generation,
+  for example `{"expected_generation":1}`. Only current, due delivery-limit
+  failures on pending or retrying work qualify. A successful request (202)
+  creates a fresh dispatch for the same execution and preserves the retry
+  budget and any verification requirement. A stale action returns 409.
+  Membership changes and redrives are audited.
+
+The local queue records dead letters immediately. For Service Bus, run
+`uv run --locked python -m integrateiq.workers.dead_letters --after 0` with the
+same broker and database settings as the worker. Each invocation peeks at up
+to 1,000 entries. Continue with the logged `after` sequence and periodically
+rescan from zero to catch older messages that arrived late. The scan leaves
+originals in the broker for separate retention management. Only messages
+matching the original PostgreSQL dispatch enter tenant history. Malformed
+messages stay with broker operators.
 
 ## Run the worker
 

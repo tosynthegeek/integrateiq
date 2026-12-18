@@ -8,6 +8,7 @@ import { ApiError, client, type Profile } from "./api";
 import { Dashboard } from "./Dashboard";
 import { label } from "./format";
 import { Incidents } from "./Incidents";
+import { Operations } from "./Operations";
 
 type Session = { token: string; profile: Profile };
 
@@ -76,7 +77,7 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
   const { profile, token } = session;
   const [membership, setMembership] = useState(profile.memberships[0]);
   const org = membership.organization.id;
-  const [incidents, showIncidents] = useState(false);
+  const [tab, setTab] = useState("Executions");
   const api = client(token, org);
   // Keep the cache local to this login. Tenant changes reset UI and query state.
   const [cache] = useState(
@@ -123,14 +124,21 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
         </div>
       </header>
       <nav className="shell actions tabs" aria-label="Operations">
-        <button type="button" aria-pressed={!incidents} onClick={() => showIncidents(false)}>
-          Executions
-        </button>
-        <button type="button" aria-pressed={incidents} onClick={() => showIncidents(true)}>
-          Incidents
-        </button>
+        {["Executions", "Incidents", "Operations"].map((name) => (
+          <button type="button" key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>
+            {name}
+          </button>
+        ))}
       </nav>
-      {incidents ? (
+      {tab === "Operations" ? (
+        <Operations
+          key={org}
+          api={api}
+          membership={membership}
+          viewer={profile.id}
+          logout={logout}
+        />
+      ) : tab === "Incidents" ? (
         <Incidents key={org} api={api} membership={membership} />
       ) : (
         <Dashboard key={org} api={api} membership={membership} />

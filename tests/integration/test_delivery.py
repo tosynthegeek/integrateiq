@@ -196,6 +196,17 @@ async def test_dead_letters_and_transport_limit(
             job = await db.get(LocalJob, (message.organization_id, message.message_id))
             assert job and job.dead_letter_reason == reason
             assert job.lease_token is None and job.settled_at is not None
+    entries = (await client.get("/api/v1/dead-letters")).json()
+    assert len(entries) == 2
+    assert {e["reason"]: e["can_redrive"] for e in entries} == {
+        "unsupported_message": False,
+        "delivery_limit": True,
+    }
+    invalid = await client.post(
+        f"/api/v1/dead-letters/{second.message_id}/redrive",
+        json={"expected_generation": 1},
+    )
+    assert invalid.status_code == 409
 
 
 async def test_delayed_publication_and_delivery(

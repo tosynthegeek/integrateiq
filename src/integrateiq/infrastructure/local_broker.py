@@ -23,6 +23,7 @@ from integrateiq.infrastructure.broker import (
     Message,
 )
 from integrateiq.infrastructure.database import Base
+from integrateiq.infrastructure.dead_letters import record
 
 
 class LocalJob(Base):
@@ -137,6 +138,12 @@ class LocalBroker:
                     job.lease_token = None
                     job.settled_at = now
                     job.dead_letter_reason = DeadLetterReason.DELIVERY_LIMIT
+                    await record(
+                        session,
+                        job.message(),
+                        DeadLetterReason.DELIVERY_LIMIT,
+                        job.delivery_count,
+                    )
                     continue
                 token = uuid4()
                 job.lease_token = token
@@ -188,6 +195,8 @@ class LocalBroker:
             job.lease_token = None
             job.settled_at = now
             job.dead_letter_reason = reason
+            if reason:
+                await record(session, job.message(), reason, job.delivery_count)
 
 
 async def _clock(session: AsyncSession) -> datetime:

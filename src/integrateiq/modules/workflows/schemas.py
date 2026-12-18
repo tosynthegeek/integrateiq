@@ -18,6 +18,10 @@ from integrateiq.modules.mapping.rules import MappingPlan, Rule, StepRules
 from integrateiq.modules.triggers.timing import ScheduleTrigger
 
 
+class Gateway(Rule):
+    type: Literal["gateway"]
+
+
 class Manual(Rule):
     type: Literal["manual"]
 
@@ -187,8 +191,22 @@ class WorkflowStep(StepRules):
 
 
 class Definition(MappingPlan[WorkflowStep]):
-    trigger: Manual | Webhook | ScheduleTrigger = Field(discriminator="type")
+    trigger: Manual | Webhook | ScheduleTrigger | Gateway = Field(discriminator="type")
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
+
+    @model_validator(mode="after")
+    def validate_gateway(self) -> Self:
+        if isinstance(self.trigger, Gateway):
+            if len(self.steps) != 1:
+                raise ValueError("Gateway requires one operation")
+            step = self.steps[0]
+            if (
+                not isinstance(step.operation, (PaymentLookup, SoapOperation))
+                or step.write_action
+                or step.when is not None
+            ):
+                raise ValueError("Gateway requires an unconditional REST or SOAP read")
+        return self
 
     @model_validator(mode="after")
     def validate_schedule_input(self) -> Self:
@@ -251,6 +269,11 @@ class SaveDraft(Revision):
 
 class PaymentInput(Rule):
     payment_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+
+
+class GatewayPayment(PaymentInput):
+    total_minor: int = Field(ge=0)
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
 
 
 class PaymentOutput(PaymentInput):
@@ -335,7 +358,7 @@ class PublishedSummary(BaseModel):
     id: UUID
     name: str
     version: int
-    trigger: Literal["manual", "webhook", "schedule"]
+    trigger: Literal["manual", "webhook", "schedule", "gateway"]
     payment_only: bool
 
 

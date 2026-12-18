@@ -228,7 +228,7 @@ async def review(
     receipt = await session.get(
         TriggerEvent, (tenant, source.trigger_event_id), with_for_update=lock
     )
-    if receipt is None or receipt.kind == "repair":
+    if receipt is None or receipt.kind in ("repair", "gateway"):
         raise Conflict
     if await blocks_recovery(session, source, lock=lock):
         raise Conflict
