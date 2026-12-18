@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from cryptography.utils import CryptographyDeprecationWarning
 from pydantic import BaseModel, ConfigDict, Field
 
+from integrateiq.connectors import batch
 from integrateiq.connectors.base import ProbeResult, TargetDenied
 from integrateiq.connectors.shipments import (
     FILENAME,
@@ -79,7 +80,13 @@ def validate_target(config: SftpConfig, tenant: UUID, settings: Settings) -> Pat
     return directory
 
 
-async def _read(client: asyncssh.SFTPClient, path: str, key: Key) -> Shipment | None:
+class _Malformed(InvalidShipment):
+    pass
+
+
+async def _read(
+    client: asyncssh.SFTPClient, path: str, key: Key, *, mtime: int | None = None
+) -> Shipment | None:
     try:
         attrs = await client.lstat(path)
     except asyncssh.SFTPNoSuchFile:
@@ -90,11 +97,16 @@ async def _read(client: asyncssh.SFTPClient, path: str, key: Key) -> Shipment | 
         or not 0 < attrs.size <= MAX_BYTES
     ):
         raise InvalidShipment("Unsafe file type or size")
+    if mtime is not None and attrs.mtime != mtime:
+        raise OSError("Shipment changed during listing")
     async with client.open(path, "rb", encoding=None, max_requests=1) as remote:
         data = await remote.read(MAX_BYTES + 1)
     if len(data) != attrs.size:
         raise InvalidShipment("File changed during transfer")
-    return decode(data, key)
+    try:
+        return decode(data, key)
+    except InvalidShipment:
+        raise _Malformed("Invalid shipment CSV") from None
 
 
 @dataclass(frozen=True)
@@ -153,24 +165,65 @@ class Logistics:
             return ProbeResult(healthy=False, reason="unreachable")
         return ProbeResult(healthy=True, reason="ok")
 
-    async def list_files(self, query: Filter) -> Listing:
+    async def _entries(
+        self, client: asyncssh.SFTPClient, prefix: str
+    ) -> list[tuple[str, asyncssh.SFTPAttrs]]:
         files = []
+        inspected = 0
+        async for item in client.scandir("/"):
+            inspected += 1
+            if inspected > 512:
+                raise InvalidShipment("Directory scan limit exceeded")
+            name = item.filename
+            if not isinstance(name, str):
+                raise InvalidShipment("Invalid remote filename")
+            match = FILENAME.fullmatch(name)
+            if not match or not match[1].startswith(prefix):
+                continue
+            if len(files) >= MAX_FILES or item.attrs.type != FILEXFER_TYPE_REGULAR:
+                raise InvalidShipment("Invalid shipment listing")
+            files.append((match[1], item.attrs))
+        return files
+
+    async def list_files(self, query: Filter) -> Listing:
         async with self._session() as client:
-            inspected = 0
-            async for item in client.scandir("/"):
-                inspected += 1
-                if inspected > 512:
-                    raise InvalidShipment("Directory scan limit exceeded")
-                name = item.filename
-                if not isinstance(name, str):
-                    raise InvalidShipment("Invalid remote filename")
-                match = FILENAME.fullmatch(name)
-                if not match or not match[1].startswith(query.prefix):
-                    continue
-                if len(files) >= MAX_FILES or item.attrs.type != FILEXFER_TYPE_REGULAR:
-                    raise InvalidShipment("Invalid shipment listing")
-                files.append(name)
-        return Listing(files=files)
+            entries = await self._entries(client, query.prefix)
+        return Listing(files=[Key(order_id=key).filename for key, _ in entries])
+
+    async def page(
+        self, partition: batch.Partition, window: batch.Window
+    ) -> batch.Page:
+        async with self._session() as client:
+            positions: list[batch.Position] = []
+            for key, attrs in await self._entries(client, partition.partition):
+                if attrs.mtime is None:
+                    raise InvalidShipment("Missing modification time")
+                position = (attrs.mtime, key)
+                if position > window.after and (
+                    window.snapshot is None or attrs.mtime <= window.snapshot
+                ):
+                    positions.append(position)
+            positions.sort()
+            snapshot = (
+                window.snapshot
+                if window.snapshot is not None
+                else (positions[-1][0] if positions else 0)
+            )
+            rows = []
+            for stamp, order in positions[: window.limit]:
+                key_model = Key(order_id=order)
+                try:
+                    value = await _read(
+                        client, "/" + key_model.filename, key_model, mtime=stamp
+                    )
+                    if value is None:
+                        raise OSError("Shipment disappeared during transfer")
+                except _Malformed:
+                    value = None
+                rows.append(batch.Row((stamp, order), value))
+        page = batch.Page(rows, snapshot, len(positions) > window.limit)
+        page.validate(window)
+        return page
 
     async def download(self, key: Key) -> Shipment | None:
         async with self._session() as client:

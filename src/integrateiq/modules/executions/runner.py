@@ -16,6 +16,7 @@ from integrateiq.modules.connections.service import (
 )
 from integrateiq.modules.executions import (
     accounting,
+    imports,
     orders,
     progress,
     service,
@@ -34,6 +35,8 @@ from integrateiq.modules.workflows.payment import (
     verify_payment,
 )
 from integrateiq.modules.workflows.schemas import (
+    BatchImport,
+    CustomerPut,
     Definition,
     LedgerOperation,
     PaymentOutput,
@@ -96,6 +99,10 @@ async def _execute(
         if evidence.position == len(definition.steps)
         else Outcome.CONTINUE
     )
+    if isinstance(step.operation, (BatchImport, CustomerPut)):
+        return await imports.execute(
+            sessions, settings, claim, step, evidence, success, event, outputs
+        )
     if isinstance(step.operation, (ShipmentRead, ShipmentUpload)):
         return await shipping.execute(
             sessions, settings, claim, step, evidence, success, event, outputs

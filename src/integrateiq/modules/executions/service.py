@@ -1,6 +1,6 @@
 """Execution transitions. Callers commit each transition in a short transaction."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from random import uniform
@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from integrateiq.infrastructure.broker import Message
 from integrateiq.modules.executions import progress
+from integrateiq.modules.executions.checkpoints import Advance
 from integrateiq.modules.executions.models import Execution, Outbox
 from integrateiq.modules.identity.models import Organization
 from integrateiq.modules.workflows.models import WorkflowVersion
@@ -41,6 +42,7 @@ class Result:
     retry_after: timedelta = timedelta(0)
     error_code: str | None = None
     step: progress.StepResult | None = None
+    advance: Advance | None = None
 
 
 @dataclass(frozen=True)
@@ -191,6 +193,20 @@ def retry_delay(policy: RetryPolicy, retries: int, retry_after: timedelta) -> ti
 
 async def finish(session: AsyncSession, lease: Claim, result: Result) -> None:
     run, now = await owned(session, lease)
+    if result.advance is not None:
+        if not result.step or result.outcome not in (
+            Outcome.CONTINUE,
+            Outcome.SUCCEEDED,
+        ):
+            raise ValueError("Checkpoint requires a confirmed batch")
+        if not await result.advance.save(
+            session, run.organization_id, run.workflow_id, result.step.step_id
+        ):
+            result = Result(
+                Outcome.FAILED,
+                error_code="checkpoint_changed",
+                step=replace(result.step, output=None),
+            )
     if result.outcome == Outcome.VERIFY and (
         not run.verification_key
         or not result.step

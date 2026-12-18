@@ -60,7 +60,7 @@ async def begin(
     ):
         raise ValueError("Only verification of the pending effect is allowed")
     row = await _step(session, run, step)
-    if row.attempt_count >= limit and kind in ("read", "write"):
+    if row.attempt_count >= limit and kind in ("read", "batch", "write"):
         return None
     run.verification_key = operation_key
     row.attempt_count += 1

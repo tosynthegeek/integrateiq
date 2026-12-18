@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from integrateiq.connectors import postgres, shipments
+from integrateiq.connectors import batch, http, postgres, shipments
 from integrateiq.connectors.soap import Order, OrderId, OrderReceipt
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
@@ -12,10 +12,13 @@ from integrateiq.modules.connections.service import validate_revisions
 from integrateiq.modules.mapping import MappingError
 from integrateiq.modules.triggers.scheduling import sync_publication
 from integrateiq.modules.workflows.accounting import prepare_ledger, verify_ledger
+from integrateiq.modules.workflows.imports import prepare_input
 from integrateiq.modules.workflows.models import Workflow, WorkflowVersion
 from integrateiq.modules.workflows.orders import prepare_order, verify_lookup
 from integrateiq.modules.workflows.payment import prepare_payment, verify_payment
 from integrateiq.modules.workflows.schemas import (
+    BatchImport,
+    CustomerPut,
     Definition,
     DryRun,
     LedgerOperation,
@@ -67,10 +70,20 @@ async def validate_connections(
     *,
     lock: bool,
 ) -> None:
-    pins = {step.pin for step in definition.steps}
-    await validate_revisions(
+    pins = {pin for step in definition.steps for pin in step.pins}
+    configs = await validate_revisions(
         session, workflow.organization_id, pins, settings, lock=lock
     )
+    for step in definition.steps:
+        op = step.operation
+        if isinstance(op, (BatchImport, CustomerPut)):
+            pin = op.source_pin if isinstance(op, BatchImport) else step.pin
+            config = configs[pin[0], pin[1]]
+            if (
+                isinstance(config, http.HttpConfig)
+                and config.base_url not in http.LOCAL_ORIGINS
+            ):
+                raise http.TargetDenied
 
 
 def save_draft(
@@ -142,6 +155,19 @@ def preview(definition: Definition, request: DryRun) -> list[PreviewStep]:
     results: list[PreviewStep] = []
     for step in definition.steps:
         fixture = request.fixtures.get(step.id)
+        if isinstance(step.operation, (BatchImport, CustomerPut)):
+            if fixture is not None:
+                raise MappingError("unexpected_write_fixture", step.id)
+            mapped = prepare_input(step, request.event, outputs)
+            if mapped is None:
+                results.append(PreviewStep(id=step.id, status="skipped"))
+            else:
+                results.append(
+                    PreviewStep(id=step.id, status="passed", mapped_input=mapped)
+                )
+                if isinstance(mapped, batch.Customer):
+                    outputs[step.id] = {"external_reference": mapped.key}
+            continue
         if isinstance(
             step.operation,
             (SoapOperation, LedgerOperation, ShipmentRead, ShipmentUpload),

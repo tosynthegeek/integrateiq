@@ -1,0 +1,38 @@
+{
+  "expected_revision": 0,
+  "definition": {
+    "trigger": {
+      "type": "manual"
+    },
+    "steps": [
+      {
+        "id": "save_customer",
+        "connection_id": "11111111-1111-1111-1111-111111111111",
+        "connection_revision": 1,
+        "operation": {
+          "type": "customer_put"
+        },
+        "mapping": {
+          "fields": {
+            "partition": {
+              "from": "event.partition",
+              "required": true
+            },
+            "customer_id": {
+              "from": "event.customer_id",
+              "required": true
+            },
+            "updated_at": {
+              "from": "event.updated_at",
+              "required": true
+            },
+            "name": {
+              "from": "event.name",
+              "required": true
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -90,9 +90,7 @@ class Accounting:
     settings: Settings
 
     @asynccontextmanager
-    async def _transaction(
-        self, *, write: bool
-    ) -> AsyncIterator[tuple[asyncpg.Connection, PreparedStatement]]:
+    async def transaction(self, *, write: bool) -> AsyncIterator[asyncpg.Connection]:
         password = validate_target(self.config, self.tenant, self.settings)
         timeout = self.config.timeout_seconds
         host = self.settings.accounting_host
@@ -121,19 +119,7 @@ class Accounting:
                         "SELECT set_config('integrateiq.tenant', $1, true)",
                         str(self.tenant),
                     )
-                    # Check the projected SQL types even when the table is empty.
-                    query = await conn.prepare(FIND)
-                    types = tuple(a.type.name for a in query.get_attributes())
-                    if types != (
-                        "varchar",
-                        "varchar",
-                        "int8",
-                        "varchar",
-                        "varchar",
-                        "uuid",
-                    ):
-                        raise Refused
-                    yield conn, query
+                    yield conn
                     committing = True
         except (
             asyncpg.IntegrityConstraintViolationError,
@@ -152,6 +138,25 @@ class Accounting:
         finally:
             if conn is not None:
                 conn.terminate()
+
+    @asynccontextmanager
+    async def _transaction(
+        self, *, write: bool
+    ) -> AsyncIterator[tuple[asyncpg.Connection, PreparedStatement]]:
+        async with self.transaction(write=write) as conn:
+            # Check the projected SQL types even when the table is empty.
+            query = await conn.prepare(FIND)
+            types = tuple(a.type.name for a in query.get_attributes())
+            if types != (
+                "varchar",
+                "varchar",
+                "int8",
+                "varchar",
+                "varchar",
+                "uuid",
+            ):
+                raise Refused
+            yield conn, query
 
     async def _find(self, query: PreparedStatement, key: LedgerKey) -> Record | None:
         row = await query.fetchrow(self.tenant, key.order_id)

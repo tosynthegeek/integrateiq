@@ -1,8 +1,10 @@
-"""Synthetic, read-only payment partner for local development."""
+"""Synthetic read-only payments and a separate customer change feed."""
 
+from customer_feed import router
 from fastapi import FastAPI, HTTPException
 
 app = FastAPI(title="Demo payment service", docs_url=None, redoc_url=None)
+app.include_router(router)
 
 
 @app.get("/health")

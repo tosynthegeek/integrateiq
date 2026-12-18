@@ -4,7 +4,14 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from integrateiq.connectors import order_xml, postgres, sftp, shipments
+from integrateiq.connectors import (
+    batch,
+    customers,
+    order_xml,
+    postgres,
+    sftp,
+    shipments,
+)
 from integrateiq.connectors.soap import Order, OrderId, OrderReceipt
 from integrateiq.modules.mapping.contracts import validate_record
 from integrateiq.modules.mapping.rules import MappingPlan, Rule, StepRules
@@ -62,11 +69,37 @@ class ShipmentRead(Rule):
     format: Literal["csv"]
 
 
+class CustomerPut(Rule):
+    type: Literal["customer_put"]
+
+
+class BatchImport(Rule):
+    type: Literal["sync_customers", "import_shipments"]
+    source_id: UUID = Field(strict=False)
+    source_revision: int = Field(ge=1, le=2147483647)
+    page_size: int = Field(default=25, ge=1, le=50)
+    overlap_seconds: int = Field(default=300, ge=0, le=86400)
+
+    @property
+    def source_pin(self) -> tuple[UUID, int, str]:
+        return (
+            self.source_id,
+            self.source_revision,
+            "rest" if self.type == "sync_customers" else "sftp",
+        )
+
+
 class WorkflowStep(StepRules):
     connection_id: UUID = Field(strict=False)
     connection_revision: int = Field(ge=1, le=2147483647)
     operation: (
-        PaymentLookup | SoapOperation | LedgerOperation | ShipmentUpload | ShipmentRead
+        PaymentLookup
+        | SoapOperation
+        | LedgerOperation
+        | ShipmentUpload
+        | ShipmentRead
+        | CustomerPut
+        | BatchImport
     ) = Field(discriminator="type")
 
     @property
@@ -74,11 +107,18 @@ class WorkflowStep(StepRules):
         protocol = "rest"
         if isinstance(self.operation, SoapOperation):
             protocol = "soap"
-        elif isinstance(self.operation, LedgerOperation):
+        elif isinstance(self.operation, (LedgerOperation, BatchImport)):
             protocol = "postgresql"
         elif isinstance(self.operation, (ShipmentUpload, ShipmentRead)):
             protocol = "sftp"
         return self.connection_id, self.connection_revision, protocol
+
+    @property
+    def pins(self) -> set[tuple[UUID, int, str]]:
+        pins = {self.pin}
+        if isinstance(self.operation, BatchImport):
+            pins.add(self.operation.source_pin)
+        return pins
 
     @property
     def write_action(self) -> str | None:
@@ -87,6 +127,10 @@ class WorkflowStep(StepRules):
             and self.operation.action == order_xml.CREATE
         ):
             return order_xml.CREATE
+        if isinstance(self.operation, CustomerPut):
+            return customers.PUT
+        if isinstance(self.operation, BatchImport):
+            return self.operation.type
         if isinstance(self.operation, ShipmentUpload):
             return sftp.UPLOAD
         if self.operation.type == "sql_upsert":
@@ -96,7 +140,11 @@ class WorkflowStep(StepRules):
     @model_validator(mode="after")
     def validate_parameters(self) -> Self:
         fields = self.mapping.fields
-        if isinstance(self.operation, PaymentLookup):
+        if isinstance(self.operation, CustomerPut):
+            model = batch.Customer
+        elif isinstance(self.operation, BatchImport):
+            model = batch.Partition
+        elif isinstance(self.operation, PaymentLookup):
             model = PaymentInput
         elif isinstance(self.operation, SoapOperation):
             model = Order if self.write_action else OrderId
@@ -208,7 +256,9 @@ class PreviewStep(BaseModel):
     id: str
     status: Literal["passed", "skipped"]
     mapped_input: (
-        PaymentInput
+        batch.Customer
+        | batch.Partition
+        | PaymentInput
         | Order
         | OrderId
         | postgres.Entry
@@ -230,6 +280,25 @@ class Summary(BaseModel):
 
 class Detail(Summary):
     draft: Definition | None
+
+
+class CheckpointStatus(BaseModel):
+    revision: int
+    watermark: int
+    has_more: bool
+    updated_at: datetime
+
+
+class QuarantinedRow(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    step_id: str
+    source: str
+    partition: str
+    source_time: int
+    source_key: str
+    reason: str
+    created_at: datetime
 
 
 class ScheduleStatus(BaseModel):

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from integrateiq.connectors import postgres, sftp
+from integrateiq.connectors import customers, postgres, sftp
 from integrateiq.connectors.http import HttpConfig
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
@@ -265,7 +265,11 @@ async def review(
     for step in steps:
         validate_record(event, step.mapping.source_schema, "source")
     configs = await validate_revisions(
-        session, tenant, {step.pin for step in steps}, settings, lock=lock
+        session,
+        tenant,
+        {pin for step in steps for pin in step.pins},
+        settings,
+        lock=lock,
     )
     writes = _writes(steps)
     if mode == "replay":
@@ -294,7 +298,11 @@ async def review(
         for write in writes:
             config = configs[write.connection_id, write.connection_revision]
             if isinstance(config, HttpConfig):
-                target = orders.destination_id(config)
+                target = (
+                    customers.DESTINATION
+                    if config.protocol == "rest"
+                    else orders.destination_id(config)
+                )
             elif isinstance(config, postgres.PostgresConfig):
                 target = postgres.DESTINATION
             else:

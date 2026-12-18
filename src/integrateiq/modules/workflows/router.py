@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
@@ -6,15 +6,19 @@ from sqlalchemy import cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.orm import defer
 
+from integrateiq.connectors.batch import Identifier
 from integrateiq.connectors.http import TargetDenied
 from integrateiq.modules.connections.service import MissingConnection
+from integrateiq.modules.executions.checkpoints import Checkpoint, Quarantine
 from integrateiq.modules.identity.auth import CurrentUser, Session, tenant_access
 from integrateiq.modules.identity.permissions import Permission
 from integrateiq.modules.mapping import MappingError
+from integrateiq.modules.mapping.rules import Name
 from integrateiq.modules.triggers.models import Schedule
 from integrateiq.modules.workflows import service
 from integrateiq.modules.workflows.models import Workflow, WorkflowVersion
 from integrateiq.modules.workflows.schemas import (
+    CheckpointStatus,
     CreateWorkflow,
     Definition,
     Detail,
@@ -22,6 +26,7 @@ from integrateiq.modules.workflows.schemas import (
     PreviewStep,
     Published,
     PublishedSummary,
+    QuarantinedRow,
     Revision,
     SaveDraft,
     ScheduleStatus,
@@ -147,6 +152,50 @@ async def inspect_workflow(
     workflow_id: UUID, tenant: Tenant, session: Session
 ) -> Detail:
     return Detail.model_validate(await _load(session, tenant, workflow_id))
+
+
+@router.get("/{workflow_id}/checkpoints/{step_id}")
+async def checkpoint_status(
+    workflow_id: UUID,
+    step_id: Name,
+    source: Literal["sync_customers", "import_shipments"],
+    partition: Identifier,
+    tenant: Tenant,
+    session: Session,
+) -> CheckpointStatus:
+    saved = await session.get(
+        Checkpoint, (tenant, workflow_id, step_id, source, partition)
+    )
+    if saved is None:
+        raise HTTPException(404, "Checkpoint not found")
+    return CheckpointStatus(
+        revision=saved.revision,
+        watermark=saved.watermark,
+        has_more=saved.snapshot is not None,
+        updated_at=saved.updated_at,
+    )
+
+
+@router.get("/{workflow_id}/quarantine")
+async def quarantined_rows(
+    workflow_id: UUID,
+    tenant: Tenant,
+    session: Session,
+    after: UUID | None = None,
+    limit: Limit = 50,
+) -> list[QuarantinedRow]:
+    await _load(session, tenant, workflow_id)
+    query = (
+        select(Quarantine)
+        .where(
+            Quarantine.organization_id == tenant, Quarantine.workflow_id == workflow_id
+        )
+        .order_by(Quarantine.id)
+        .limit(limit)
+    )
+    if after:
+        query = query.where(Quarantine.id > after)
+    return [QuarantinedRow.model_validate(row) for row in await session.scalars(query)]
 
 
 @router.get("/{workflow_id}/schedule")

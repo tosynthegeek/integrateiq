@@ -10,7 +10,10 @@ A separate worker publishes
 pending work to the local PostgreSQL queue or Azure Service Bus, verifies
 payments, creates ERP purchase orders, records them in a separate accounting
 database and delivers shipment files over SFTP. It checks uncertain writes
-against the destination using the original order ID. The [React dashboard](#run-the-execution-dashboard)
+against the destination using the original order ID. It also
+[imports REST customers and SFTP shipments](#import-customers-and-shipments)
+into PostgreSQL with resumable checkpoints and quarantine records.
+The [React dashboard](#run-the-execution-dashboard)
 submits manual payment checks and shows execution and attempt history.
 The API supports audited cancellation, same-version resume and linked replay.
 Production identity integration is planned for a later phase.
@@ -186,7 +189,7 @@ response's `X-Correlation-ID` to correlate events.
 
 ## Try a REST connection
 
-Start the read-only simulator and run the container smoke test after setting
+Start the REST simulator and run the payment smoke test after setting
 up the Compose API above.
 
 ```sh
@@ -636,7 +639,7 @@ print(response.status_code, response.json())
 
 ## Schedule a workflow
 
-Apply migration `0011` before running the updated API, scheduler or worker.
+Apply migrations through head before running the API, scheduler or worker.
 Each workflow has one trigger. To try a recurring read, follow the
 [publication walkthrough](#save-preview-and-publish-a-workflow) with a new
 payment workflow. Replace `definition.trigger` with the contents of
@@ -686,6 +689,72 @@ execution, outbox entry and next due time together. A failed transaction
 leaves the batch due. Timer decisions are `dispatched`, `coalesced`, `missed`
 or `overlap`. Only the latest decision is retained on the timer. Advancing
 the timer makes no claim about processed data or synchronization checkpoints.
+
+## Import customers and shipments
+
+Start the [platform database and API](#run-with-docker-compose) with migration
+`0012`. A fresh external PostgreSQL volume initializes both accounting and
+import tables. For an existing volume, apply the additive setup once with
+the second command below. It is safe to repeat.
+
+```sh
+docker compose up -d --build --wait payment-rest external-postgres logistics-sftp
+docker compose exec -T external-postgres psql -U accounting_owner -d accounting -v ON_ERROR_STOP=1 < simulators/imports.sql
+docker compose up -d --build worker
+```
+
+Use the [publication walkthrough](#save-preview-and-publish-a-workflow)
+to create a separate workflow for each example. Replace the `1111…` ID
+with the [REST](#try-a-rest-connection) or [SFTP](#deliver-a-shipment-over-sftp)
+connection and `2222…` with the [ledger connection](#record-an-order-in-external-postgresql).
+Pin the corresponding revisions. Preview validates the mapping offline.
+Submit these events with a fresh idempotency key for each intended run.
+
+| Draft | Manual event | Result |
+| --- | --- | --- |
+| [Customer PUT](examples/customer-put.json) | `{"partition":"north","customer_id":"c1","updated_at":1735689600,"name":"Ana"}` | Store one immutable version on the local REST partner. |
+| [Sync customers](examples/sync-customers.json) | `{"partition":"north"}` | Merge the newest version of each customer into `accounting.customers`. |
+| [Import shipments](examples/import-shipments.json) | `{"partition":"PO-"}` | Read [shipment files](#deliver-a-shipment-over-sftp) whose order IDs start with `PO-` and insert them into `accounting.shipments`. |
+
+Customer writes use a fixed PUT route on the local payment simulator.
+The tenant, partition, customer ID and integer Unix timestamp identify a
+version. Send a later timestamp to correct a name. A lost reply triggers
+read-back verification. Payment operations stay read-only.
+
+### Check import progress
+
+Each import step processes **one page per execution**. Submit another run
+or use a [schedule](#schedule-a-workflow) with the same event. A page holds
+1–50 rows (default 25). Keep the default schedule overlap policy to avoid
+competing for a checkpoint. Admins can use the usual organization headers
+with these endpoints.
+
+- `GET /api/v1/workflows/{id}/checkpoints/sync_customers?source=sync_customers&partition=north`
+  returns the revision, watermark, update time and `has_more` after the first
+  successful page. Use the actual step ID and operation type for other drafts.
+  A false value means the scan ended. The next run starts a new scan.
+- `GET /api/v1/workflows/{id}/quarantine` lists invalid rows by source
+  position and reason, omitting payloads. Use `limit` (1–100) and the last
+  row's UUID as `after`. Repeated scans deduplicate entries. Quarantine
+  requires operator review and does not automatically repair records.
+
+The worker orders rows by timestamp and ID. REST scans freeze the highest
+change sequence. SFTP scans cap the modification time and require immutable
+files retained through the scan. The directory limit is 512 entries and 100
+matching files. Keep source IDs and step IDs stable across versions. Use a
+new step ID to start a new checkpoint when changing the underlying dataset.
+
+At the next scan, the worker rereads from the highest processed timestamp
+minus `overlap_seconds` (0–86400, default 300), including ties. Larger windows
+catch later arrivals at the cost of rereading more pages. Deletes and arrivals
+older than the window require separate reconciliation.
+
+PostgreSQL verifies and commits the target rows first. The platform then
+saves quarantine entries, checkpoint and step result together. A crash in
+between can repeat the merge. Newer customers cannot be overwritten by older
+versions, and conflicting shipment contents fail the transaction. A malformed
+source position or an inconsistent page stops progress. A concurrent worker
+with a stale revision fails with `checkpoint_changed`.
 
 ## Run the worker
 
@@ -872,7 +941,8 @@ formatting. The logical destination ID must stay stable across revisions.
 | Lost response or expired write lease | Dispatch verification only. A matching business key, content and nonempty destination reference establish success. |
 | Missing, conflicting or inconclusive evidence | Stop with `outcome_unknown` and block downstream work. An interrupted verification also stops for review. |
 
-The attempt timeline distinguishes reads, writes, verification and reuse.
+The attempt timeline distinguishes reads, writes, verification, reuse and
+batch imports. Batch imports use the repeatable merge described above.
 Operation keys, digests, raw content and external references remain private.
 Saving the proof, checkpoint and next dispatch uses one fenced transaction.
 Verification has a separate opportunity even when the last write used the
@@ -972,7 +1042,7 @@ exercise manual workflows and both signed order scenarios, run
 
 ```sh
 docker compose up -d --build --wait payment-rest erp-soap external-postgres logistics-sftp
-TEST_ORDER_DEMO=1 TEST_ACCOUNTING_SIMULATOR=1 TEST_PAYMENT_SIMULATOR=1 TEST_ERP_SIMULATOR=1 uv run --locked pytest
+TEST_IMPORTS=1 TEST_ORDER_DEMO=1 TEST_ACCOUNTING_SIMULATOR=1 TEST_PAYMENT_SIMULATOR=1 TEST_ERP_SIMULATOR=1 uv run --locked pytest
 ```
 
 ### Frontend and browser checks

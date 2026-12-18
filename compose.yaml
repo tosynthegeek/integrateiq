@@ -53,6 +53,7 @@ services:
     command: ["uvicorn", "payment_rest:app", "--app-dir", "/simulators", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
     volumes:
       - ./simulators:/simulators:ro
+      - customer_data:/app/.local/storage
     ports:
       - "127.0.0.1:18080:8080"
     healthcheck:
@@ -104,6 +105,7 @@ services:
     volumes:
       - accounting_data:/var/lib/postgresql
       - ./simulators/accounting.sql:/docker-entrypoint-initdb.d/accounting.sql:ro
+      - ./simulators/imports.sql:/docker-entrypoint-initdb.d/imports.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "accounting_owner", "-d", "accounting"]
       interval: 2s
@@ -131,5 +133,6 @@ volumes:
   input_data:
   erp_data:
   accounting_data:
+  customer_data:
   sftp_data:
   sftp_keys:

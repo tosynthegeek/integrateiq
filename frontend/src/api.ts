@@ -25,7 +25,7 @@ export type Run = {
 };
 type Attempt = {
   number: number;
-  kind: "read" | "write" | "verify" | "reuse";
+  kind: "read" | "batch" | "write" | "verify" | "reuse";
   status: string;
   trace_id: string;
   http_status: number | null;

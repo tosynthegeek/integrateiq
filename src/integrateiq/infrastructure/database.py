@@ -38,6 +38,8 @@ async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
                     "SELECT 1 FROM workflows UNION ALL "
                     "SELECT 1 FROM workflow_versions UNION ALL "
                     "SELECT 1 FROM schedules UNION ALL "
+                    "SELECT 1 FROM checkpoints UNION ALL "
+                    "SELECT 1 FROM quarantine UNION ALL "
                     "SELECT 1 FROM trigger_events UNION ALL "
                     "SELECT fencing_token FROM executions WHERE "
                     "verification_key IS NULL AND replay_of IS NULL "

@@ -258,8 +258,8 @@ class StepAttempt(Base):
             name="fk_attempt_effect",
         ),
         CheckConstraint(
-            "kind IN ('read', 'write', 'verify', 'reuse') AND "
-            "(kind = 'read') = (operation_key IS NULL)",
+            "kind IN ('read', 'batch', 'write', 'verify', 'reuse') AND "
+            "(kind IN ('read','batch')) = (operation_key IS NULL)",
             name="ck_attempt_kind",
         ),
         CheckConstraint(

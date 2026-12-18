@@ -2,14 +2,12 @@
 
 import json
 import os
-from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-import pytest_asyncio
 from httpx import AsyncClient
 from partner_helpers import (
     LOGISTICS,
@@ -32,7 +30,6 @@ from workflow_helpers import (
 from integrateiq.connectors import sftp, shipments
 from integrateiq.connectors.base import TargetDenied
 from integrateiq.connectors.sftp import asyncssh
-from integrateiq.core.config import Settings
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 ROW = shipments.Shipment(
@@ -41,40 +38,6 @@ ROW = shipments.Shipment(
     erp_reference="erp-42",
     ledger_reference=str(uuid4()),
 )
-
-
-@pytest_asyncio.fixture
-async def partner(
-    tmp_path: Path, app_settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[sftp.Logistics]:
-    root = tmp_path / "partner"
-    root.mkdir()
-    keys = tmp_path / "keys" / str(NORTH)
-    keys.mkdir(parents=True)
-    host = asyncssh.generate_private_key("ssh-ed25519")
-    host.write_public_key(keys / "host.pub")
-    identity = asyncssh.generate_private_key("ssh-ed25519")
-    identity.write_private_key(keys / "logistics.key")
-
-    class Server(asyncssh.SSHServer):
-        def public_key_auth_supported(self) -> bool:
-            return True
-
-        def validate_public_key(self, username: str, key: asyncssh.SSHKey) -> bool:
-            return username == str(NORTH) and key == identity.convert_to_public()
-
-    async with await asyncssh.listen(
-        "127.0.0.1",
-        0,
-        server_factory=Server,
-        server_host_keys=[host],
-        sftp_factory=lambda channel: asyncssh.SFTPServer(channel, chroot=bytes(root)),
-        config=None,
-    ) as listener:
-        monkeypatch.setattr(sftp, "LOCAL_PORT", listener.get_port())
-        app_settings.sftp_host = "127.0.0.1"
-        app_settings.local_sftp_keys = keys.parent
-        yield sftp.Logistics(LOGISTICS, NORTH, app_settings)
 
 
 async def test_pins_and_tenant_isolation(

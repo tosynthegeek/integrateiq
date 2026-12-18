@@ -154,7 +154,7 @@ async def timeline(execution_id: UUID, tenant: Tenant, session: Session) -> Time
         steps=steps,
         partially_failed=run.status == "failed"
         and any(
-            attempt.kind in ("write", "verify", "reuse")
+            attempt.kind in ("write", "verify", "reuse", "batch")
             and attempt.status == "succeeded"
             for step in steps
             for attempt in step.attempts

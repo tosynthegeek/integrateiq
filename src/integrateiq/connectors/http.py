@@ -107,6 +107,7 @@ async def request(
     body: bytes | None = None,
     action: str | None = None,
     operation_key: UUID | None = None,
+    params: dict[str, str] | None = None,
 ) -> AsyncIterator[httpx.Response]:
     credential = validate_target(config, organization_id, settings)
     origin = httpx.URL(config.base_url)
@@ -118,7 +119,27 @@ async def request(
         else:
             headers["X-API-Key"] = token
 
-    if body is not None:
+    method = "GET"
+    if path.startswith("/customers/"):
+        if config.protocol != "rest" or config.base_url not in LOCAL_ORIGINS:
+            raise TargetDenied
+        headers["X-Organization-ID"] = str(organization_id)
+    if body is not None and config.protocol == "rest":
+        if (
+            not operation_key
+            or action
+            or params
+            or not re.fullmatch(
+                r"/customers/[A-Za-z0-9_-]{1,64}/[A-Za-z0-9_-]{1,64}/[0-9]{1,12}", path
+            )
+        ):
+            raise TargetDenied
+        method = "PUT"
+        headers.update(
+            {"Content-Type": "application/json", "Idempotency-Key": str(operation_key)}
+        )
+    elif body is not None:
+        method = "POST"
         if config.protocol != "soap" or not action or path != "/orders":
             raise TargetDenied
         headers.update(
@@ -143,8 +164,9 @@ async def request(
                 timeout=config.timeout_seconds,
             ) as client,
             client.stream(
-                "POST" if body is not None else "GET",
+                method,
                 target,
+                params=params,
                 content=body,
                 headers=headers,
                 extensions={"sni_hostname": origin.host},
