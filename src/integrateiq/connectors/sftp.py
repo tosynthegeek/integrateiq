@@ -1,0 +1,209 @@
+"""Pinned SFTP v3 transport for a single, tenant-specific shipment directory."""
+
+import asyncio
+import warnings
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+
+from cryptography.utils import CryptographyDeprecationWarning
+from pydantic import BaseModel, ConfigDict, Field
+
+from integrateiq.connectors.base import ProbeResult, TargetDenied
+from integrateiq.connectors.shipments import (
+    FILENAME,
+    MAX_BYTES,
+    MAX_FILES,
+    Filter,
+    InvalidShipment,
+    Key,
+    Listing,
+    Shipment,
+    decode,
+)
+from integrateiq.core.config import Settings
+
+# AsyncSSH 2.24 imports deprecated DSA type aliases. Only Ed25519 is enabled here.
+with warnings.catch_warnings():
+    warnings.filterwarnings(
+        "ignore",
+        message="DSA is deprecated.*",
+        category=CryptographyDeprecationWarning,
+        module=r"asyncssh\..*",
+    )
+    import asyncssh
+    from asyncssh.constants import FILEXFER_TYPE_REGULAR
+
+UPLOAD = "shipment.upload"
+DESTINATION = uuid5(NAMESPACE_URL, "local:logistics-sftp/shipments")
+LOCAL_PORT = 18082
+
+
+class SftpConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    protocol: Literal["sftp"]
+    name: str = Field(min_length=1, max_length=120)
+    target: Literal["shipments"]
+    secret_ref: Literal["logistics"]
+    timeout_seconds: int = Field(default=5, ge=1, le=10, strict=True)
+
+
+class NotPublished(OSError):
+    """The final rename has not been attempted."""
+
+
+class Conflict(Exception):
+    """A different file already occupies the requested destination."""
+
+
+def validate_target(config: SftpConfig, tenant: UUID, settings: Settings) -> Path:
+    if (
+        settings.app_env not in {"development", "test"}
+        or settings.sftp_host not in {"127.0.0.1", "logistics-sftp"}
+        or settings.local_sftp_keys is None
+    ):
+        raise TargetDenied
+    directory = settings.local_sftp_keys / str(tenant)
+    if (
+        not (directory / "host.pub").is_file()
+        or not (directory / f"{config.secret_ref}.key").is_file()
+    ):
+        raise TargetDenied
+    return directory
+
+
+async def _read(client: asyncssh.SFTPClient, path: str, key: Key) -> Shipment | None:
+    try:
+        attrs = await client.lstat(path)
+    except asyncssh.SFTPNoSuchFile:
+        return None
+    if (
+        attrs.type != FILEXFER_TYPE_REGULAR
+        or attrs.size is None
+        or not 0 < attrs.size <= MAX_BYTES
+    ):
+        raise InvalidShipment("Unsafe file type or size")
+    async with client.open(path, "rb", encoding=None, max_requests=1) as remote:
+        data = await remote.read(MAX_BYTES + 1)
+    if len(data) != attrs.size:
+        raise InvalidShipment("File changed during transfer")
+    return decode(data, key)
+
+
+@dataclass(frozen=True)
+class Logistics:
+    config: SftpConfig
+    tenant: UUID
+    settings: Settings
+
+    @asynccontextmanager
+    async def _session(self) -> AsyncIterator[asyncssh.SFTPClient]:
+        directory = validate_target(self.config, self.tenant, self.settings)
+        host = self.settings.sftp_host
+        try:
+            host_key = asyncssh.read_public_key(directory / "host.pub")
+            key = asyncssh.read_private_key(directory / "logistics.key")
+            if (
+                host_key.get_algorithm() != "ssh-ed25519"
+                or key.get_algorithm() != "ssh-ed25519"
+            ):
+                raise TargetDenied
+            async with (
+                asyncio.timeout(self.config.timeout_seconds),
+                asyncssh.connect(
+                    host,
+                    port=LOCAL_PORT if host == "127.0.0.1" else 8022,
+                    username=str(self.tenant),
+                    known_hosts=([host_key], [], []),
+                    client_keys=[key],
+                    server_host_key_algs=["ssh-ed25519"],
+                    config=None,
+                    agent_path=None,
+                    preferred_auth="publickey",
+                ) as ssh,
+                ssh.start_sftp_client(sftp_version=3) as client,
+            ):
+                yield client
+        except (
+            asyncssh.HostKeyNotVerifiable,
+            asyncssh.PermissionDenied,
+            asyncssh.KeyImportError,
+        ):
+            raise TargetDenied from None
+        except asyncssh.Error, OSError:
+            raise OSError("SFTP transfer unavailable") from None
+
+    async def health_check(self) -> ProbeResult:
+        try:
+            async with self._session() as client:
+                if not await client.isdir("/"):
+                    raise TargetDenied
+        except OSError:
+            return ProbeResult(healthy=False, reason="unreachable")
+        return ProbeResult(healthy=True, reason="ok")
+
+    async def list_files(self, query: Filter) -> Listing:
+        files = []
+        async with self._session() as client:
+            inspected = 0
+            async for item in client.scandir("/"):
+                inspected += 1
+                if inspected > 512:
+                    raise InvalidShipment("Directory scan limit exceeded")
+                name = item.filename
+                if not isinstance(name, str):
+                    raise InvalidShipment("Invalid remote filename")
+                match = FILENAME.fullmatch(name)
+                if not match or not match[1].startswith(query.prefix):
+                    continue
+                if len(files) >= MAX_FILES or item.attrs.type != FILEXFER_TYPE_REGULAR:
+                    raise InvalidShipment("Invalid shipment listing")
+                files.append(name)
+        return Listing(files=files)
+
+    async def download(self, key: Key) -> Shipment | None:
+        async with self._session() as client:
+            return await _read(client, "/" + key.filename, key)
+
+    async def upload(self, row: Shipment) -> Shipment:
+        final = "/" + row.filename
+        temporary = f"/.{uuid4().hex}.part"
+        publishing = False
+        try:
+            async with self._session() as client:
+                existing = await _read(client, final, row)
+                if existing is not None:
+                    if existing.digest != row.digest:
+                        raise Conflict
+                    return existing
+                created = False
+                try:
+                    async with client.open(temporary, "xb", encoding=None) as remote:
+                        created = True
+                        await remote.write(row.encode())
+                    staged = await _read(client, temporary, row)
+                    if staged is None or staged.digest != row.digest:
+                        raise InvalidShipment("Temporary file mismatch")
+                    # Standard v3 rename refuses an existing destination.
+                    publishing = True
+                    await client.rename(temporary, final)
+                    created = False
+                    delivered = await _read(client, final, row)
+                    if delivered is None or delivered.digest != row.digest:
+                        raise OSError("Unconfirmed shipment")
+                    return delivered
+                finally:
+                    if created:
+                        with suppress(asyncssh.Error, OSError):
+                            await asyncio.wait_for(client.remove(temporary), 1)
+        except InvalidShipment:
+            if publishing:
+                raise OSError("Unconfirmed shipment") from None
+            raise
+        except OSError:
+            if not publishing:
+                raise NotPublished from None
+            raise

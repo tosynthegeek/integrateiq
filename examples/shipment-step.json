@@ -1,0 +1,14 @@
+{
+  "id": "deliver_shipment",
+  "connection_id": "33333333-3333-3333-3333-333333333333",
+  "connection_revision": 1,
+  "operation": {"type": "sftp_upload", "format": "csv", "filename_from": "event.order_id"},
+  "mapping": {
+    "fields": {
+      "order_id": {"from": "event.order_id", "required": true},
+      "customer_name": {"from": "event.customer.name", "transform": "strip", "required": true},
+      "erp_reference": {"from": "steps.create_purchase_order.output.external_reference", "required": true},
+      "ledger_reference": {"from": "steps.record_accounting.output.external_reference", "required": true}
+    }
+  }
+}

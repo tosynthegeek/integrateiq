@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from integrateiq.connectors import postgres
+from integrateiq.connectors import postgres, shipments
 from integrateiq.connectors.soap import Order, OrderId, OrderReceipt
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
@@ -20,8 +20,11 @@ from integrateiq.modules.workflows.schemas import (
     LedgerOperation,
     PaymentOutput,
     PreviewStep,
+    ShipmentRead,
+    ShipmentUpload,
     SoapOperation,
 )
+from integrateiq.modules.workflows.shipping import prepare_shipment, verify_shipment
 
 
 def audit(
@@ -134,8 +137,13 @@ def preview(definition: Definition, request: DryRun) -> list[PreviewStep]:
     results: list[PreviewStep] = []
     for step in definition.steps:
         fixture = request.fixtures.get(step.id)
-        if isinstance(step.operation, (SoapOperation, LedgerOperation)):
-            if isinstance(step.operation, LedgerOperation):
+        if isinstance(
+            step.operation,
+            (SoapOperation, LedgerOperation, ShipmentRead, ShipmentUpload),
+        ):
+            if isinstance(step.operation, (ShipmentRead, ShipmentUpload)):
+                model = prepare_shipment(step, request.event, outputs)
+            elif isinstance(step.operation, LedgerOperation):
                 model = prepare_ledger(step, request.event, outputs)
             else:
                 prepared = prepare_order(step, request.event, outputs)
@@ -143,10 +151,19 @@ def preview(definition: Definition, request: DryRun) -> list[PreviewStep]:
             if model is None:
                 results.append(PreviewStep(id=step.id, status="skipped"))
                 continue
-            if isinstance(model, (Order, postgres.Entry)):
+            if isinstance(model, (Order, postgres.Entry, shipments.Shipment)):
                 if fixture is not None:
                     raise MappingError("unexpected_write_fixture", step.id)
-                outputs[step.id] = {"external_reference": "preview"}
+                placeholder = (
+                    str(UUID(int=0)) if isinstance(model, postgres.Entry) else "preview"
+                )
+                outputs[step.id] = {"external_reference": placeholder}
+            elif isinstance(model, (shipments.Key, shipments.Filter)) and isinstance(
+                fixture, (shipments.Listing, shipments.Shipment)
+            ):
+                outputs[step.id] = verify_shipment(
+                    step, request.event, outputs, model, fixture
+                )
             elif isinstance(model, postgres.LedgerKey) and isinstance(
                 fixture, postgres.Record
             ):

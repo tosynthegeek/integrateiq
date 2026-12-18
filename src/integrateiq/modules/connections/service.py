@@ -5,37 +5,45 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from integrateiq.connectors import http, postgres
+from integrateiq.connectors import http, postgres, sftp
 from integrateiq.connectors.http import HttpConfig
 from integrateiq.connectors.postgres import PostgresConfig
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
 from integrateiq.modules.connections.models import Connection, ConnectionVersion
 
-type ConnectionConfig = HttpConfig | PostgresConfig
+type ConnectionConfig = HttpConfig | PostgresConfig | sftp.SftpConfig
 parse_config = TypeAdapter(ConnectionConfig).validate_python
 
 
 def validate_target(config: ConnectionConfig, tenant: UUID, settings: Settings) -> None:
-    if isinstance(config, PostgresConfig):
+    if isinstance(config, sftp.SftpConfig):
+        sftp.validate_target(config, tenant, settings)
+    elif isinstance(config, PostgresConfig):
         postgres.validate_target(config, tenant, settings)
     else:
         http.validate_target(config, tenant, settings)
 
 
-class HttpInfo(HttpConfig):
+class Details(BaseModel):
     id: UUID
     revision: int
     enabled: bool
 
 
-class PostgresInfo(PostgresConfig):
-    id: UUID
-    revision: int
-    enabled: bool
+class HttpInfo(HttpConfig, Details):
+    pass
 
 
-type ConnectionInfo = HttpInfo | PostgresInfo
+class PostgresInfo(PostgresConfig, Details):
+    pass
+
+
+class SftpInfo(sftp.SftpConfig, Details):
+    pass
+
+
+type ConnectionInfo = HttpInfo | PostgresInfo | SftpInfo
 parse_info = TypeAdapter(ConnectionInfo).validate_python
 
 

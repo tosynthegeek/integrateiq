@@ -14,7 +14,13 @@ from integrateiq.modules.connections.service import (
     MissingConnection,
     enabled_revision,
 )
-from integrateiq.modules.executions import accounting, orders, progress, service
+from integrateiq.modules.executions import (
+    accounting,
+    orders,
+    progress,
+    service,
+    shipping,
+)
 from integrateiq.modules.executions.models import StepExecution, TriggerEvent
 from integrateiq.modules.executions.progress import StepResult
 from integrateiq.modules.executions.service import Claim, Outcome, Result
@@ -31,6 +37,8 @@ from integrateiq.modules.workflows.schemas import (
     Definition,
     LedgerOperation,
     PaymentOutput,
+    ShipmentRead,
+    ShipmentUpload,
     SoapOperation,
 )
 
@@ -88,6 +96,10 @@ async def _execute(
         if evidence.position == len(definition.steps)
         else Outcome.CONTINUE
     )
+    if isinstance(step.operation, (ShipmentRead, ShipmentUpload)):
+        return await shipping.execute(
+            sessions, settings, claim, step, evidence, success, event, outputs
+        )
     if isinstance(step.operation, LedgerOperation):
         return await accounting.execute(
             sessions, settings, claim, step, evidence, success, event, outputs

@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     local_rest_credentials: dict[UUID, dict[str, RestCredential]] = Field(
         default_factory=dict
     )
+    sftp_host: Literal["127.0.0.1", "logistics-sftp"] = "127.0.0.1"
+    local_sftp_keys: Path | None = None
     accounting_host: Literal["127.0.0.1", "external-postgres"] = "127.0.0.1"
     local_postgres_credentials: dict[UUID, dict[str, SecretStr]] = Field(
         default_factory=dict
@@ -70,6 +72,8 @@ class Settings(BaseSettings):
             raise ValueError("APP_DEBUG is allowed only in development and test")
         if not local and (self.auth_backend == "local_dev" or self.local_auth_tokens):
             raise ValueError("Local authentication requires development or test")
+        if not local and self.local_sftp_keys is not None:
+            raise ValueError("Local SFTP keys require development or test")
         if not local and self.local_postgres_credentials:
             raise ValueError("Local PostgreSQL credentials require development or test")
         if not local and self.local_webhook_endpoints:

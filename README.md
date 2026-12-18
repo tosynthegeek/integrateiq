@@ -3,12 +3,13 @@
 IntegrateIQ is a multi-tenant integration and workflow orchestration project.
 The current increment provides a FastAPI application, PostgreSQL storage,
 local authentication, organization-scoped permissions, an audit trail,
-versioned REST, SOAP and PostgreSQL connections, declarative mappings, drafts
+versioned REST, SOAP, PostgreSQL and SFTP connections, declarative mappings, drafts
 with fixture previews and immutable publication, and durable submission
 through manual requests and signed webhooks. A separate worker publishes
 pending work to the local PostgreSQL queue or Azure Service Bus, verifies
-payments, creates ERP purchase orders and records them in a separate accounting
-database. It reconciles uncertain writes by looking up the original order. The [React dashboard](#run-the-execution-dashboard)
+payments, creates ERP purchase orders, records them in a separate accounting
+database and delivers shipment files over SFTP. It checks uncertain writes
+against the destination using the original order ID. The [React dashboard](#run-the-execution-dashboard)
 submits manual payment checks and shows execution and attempt history.
 The API supports audited cancellation, same-version resume and linked replay.
 Production identity integration is planned for a later phase.
@@ -85,6 +86,8 @@ Environment variables take precedence over the file.
 | `SOAP_ALLOWED_ORIGINS` | JSON list of exact SOAP origins. Defaults to empty. Compose approves only the ERP simulator. |
 | `ACCOUNTING_HOST` | The host process uses `127.0.0.1` on port 55433. Compose uses `external-postgres` on port 5432. |
 | `LOCAL_POSTGRES_CREDENTIALS` | Development and test passwords keyed by organization ID and secret reference. Defaults to empty. The demo grants North Store the `ledger` reference. |
+| `SFTP_HOST` | Host Python uses `127.0.0.1` on port 18082. Compose uses `logistics-sftp` on port 8022. |
+| `LOCAL_SFTP_KEYS` | Development and test key directory. Each organization has a UUID subdirectory with a trusted `host.pub` and private `logistics.key`. Defaults to disabled. |
 | `LOCAL_REST_CREDENTIALS` | Development-only HTTP credentials for REST and SOAP. JSON mapping from organization ID to named credentials. Each has an `origin`, `auth_type` and secret `value`. Defaults to an empty object. |
 
 Compose credentials are for local development and tests only. Changing
@@ -394,6 +397,66 @@ inside each transaction for the row-level policy and also filters by tenant.
 This shared test role trusts the worker to set the tenant correctly. Its
 local passwords and non-TLS connection are limited to development and test.
 Production authentication and TLS belong to the Azure deployment work.
+
+## Deliver a shipment over SFTP
+
+Start with the [accounting walkthrough](#record-an-order-in-external-postgresql).
+The local simulator generates Ed25519 keys for North Store on first boot.
+It keeps its private host key and shipment directory in `sftp_data`.
+The API and worker mount the separate `sftp_keys` volume read-only.
+
+```sh
+docker compose up -d --build --wait api logistics-sftp
+docker compose exec -T api python - < tests/smoke_sftp.py
+docker compose up -d --build worker
+```
+
+For host Python, copy the demo credentials once from the trusted local
+container and set `LOCAL_SFTP_KEYS=.local/sftp-keys` on both processes.
+Keep this ignored directory private. A changed host key blocks connections.
+
+```sh
+mkdir -p .local/sftp-keys
+docker compose cp logistics-sftp:/app/.local/sftp-keys/. .local/sftp-keys/
+```
+
+1. As North Store's `demo-alex`, send `POST /api/v1/connections` with
+   `{"name":"Logistics","protocol":"sftp","target":"shipments","secret_ref":"logistics"}`.
+   Use `POST /api/v1/connections/{id}/test` to check the host key, client
+   authentication and directory access.
+2. Append [the shipment step](examples/shipment-step.json) after
+   `record_accounting` and pin the new connection ID and revision. The ERP
+   and ledger references must come from the same order's unconditional writes.
+3. Save and preview with [the order fixture](examples/order-preview.json).
+   Preview uses placeholder references and makes no partner calls. Publish
+   and submit with a fresh order ID. A replay requires approval for all
+   three writes. Confirmed writes reuse their stored proof.
+
+The only destination is `shipment-<order_id>.csv` in the partner directory.
+IDs and listing prefixes accept 1–64 ASCII letters, digits, underscores and
+hyphens, with no leading hyphen. Each file contains a UTF-8 header
+`order_id,customer_name,erp_reference,ledger_reference` and one row with
+CRLF line endings. The connector rejects noncanonical CSV, unsafe spreadsheet
+values, links and files over 4096 bytes.
+
+| Read operation | Required mapping | Preview fixture |
+| --- | --- | --- |
+| `{"type":"sftp_list","format":"csv"}` | `prefix` | `{"files":["shipment-PO-001.csv"]}` |
+| `{"type":"sftp_download","format":"csv"}` | `order_id` matching the event | One object with the four CSV fields |
+
+Listing scans at most 512 entries and returns up to 100 sorted matches.
+Exceeding either limit fails the step. Downloads also return a SHA-256 digest
+as `sha256` for assertions.
+
+The worker verifies a hidden temporary file, then uses SFTP v3 rename
+with no overwrite and reads back the final bytes. A matching existing file
+counts as delivered. Different content blocks delivery. If the rename reply
+is lost, the worker checks the final file before proceeding. Inconclusive
+verification leaves the execution in `outcome_unknown` for review.
+This requires a server that honors no-overwrite rename and retains the file
+for verification. The digest proves delivery only. Partner processing needs
+separate acknowledgment. A disconnect can leave a hidden `.part` file
+that listings ignore and the partner may need to clean up.
 
 ## Run the execution dashboard
 
@@ -806,7 +869,8 @@ exercise migrations and constraints, then remove that database. They ignore
 the application's `DATABASE_URL`. Run `uv run --locked pytest -m "not integration"`
 for the checks that work without Docker.
 
-To include payment, purchase order and accounting integration tests, run
+The SFTP tests use disposable keys and a loopback server. To also exercise
+the complete manual order workflow with the other three simulators, run
 
 ```sh
 docker compose up -d --build --wait payment-rest erp-soap external-postgres

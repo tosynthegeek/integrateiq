@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from integrateiq.connectors import postgres
+from integrateiq.connectors import postgres, sftp
 from integrateiq.connectors.http import HttpConfig
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
@@ -37,6 +37,7 @@ RESUMABLE = {
     "organization_disabled",
     "order_not_found",
     "ledger_entry_not_found",
+    "shipment_not_found",
     "target_denied",
     "invalid_response",
     "invalid_soap_response",
@@ -280,11 +281,12 @@ async def review(
             confirmed.setdefault(action, set()).add(destination)
         for write in writes:
             config = configs[write.connection_id, write.connection_revision]
-            target = (
-                orders.destination_id(config)
-                if isinstance(config, HttpConfig)
-                else postgres.DESTINATION
-            )
+            if isinstance(config, HttpConfig):
+                target = orders.destination_id(config)
+            elif isinstance(config, postgres.PostgresConfig):
+                target = postgres.DESTINATION
+            else:
+                target = sftp.DESTINATION
             if write.action in confirmed and target not in confirmed[write.action]:
                 raise Conflict
     return Review(

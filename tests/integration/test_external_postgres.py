@@ -3,14 +3,21 @@
 import asyncio
 import json
 import os
-from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
 from httpx import AsyncClient
-from pydantic import SecretStr
+from partner_helpers import (
+    CONFIG,
+    NORTH,
+    PASSWORD,
+    database,
+    setup_accounting,
+    submit,
+    tick,
+)
 from workflow_helpers import (
     CONNECTIONS,
     EXAMPLES,
@@ -18,14 +25,10 @@ from workflow_helpers import (
     Sessions,
     headers,
     save,
-    setup_orders,
 )
 
 from integrateiq.connectors import postgres as pg
 from integrateiq.core.config import Settings
-from integrateiq.infrastructure.local_broker import LocalBroker
-from integrateiq.modules.identity.seed import demo_id
-from integrateiq.workers.__main__ import poll
 
 pytestmark = [
     pytest.mark.integration,
@@ -35,18 +38,6 @@ pytestmark = [
         reason="requires the Compose accounting, ERP and payment services",
     ),
 ]
-
-CONFIG = pg.PostgresConfig(
-    protocol="postgresql", target="accounting", name="Ledger", secret_ref="ledger"
-)
-NORTH = demo_id("north")
-PASSWORD = "ledger-local-only"
-
-
-def database(settings: Settings, tenant: UUID = NORTH) -> pg.Accounting:
-    settings.accounting_host = "127.0.0.1"
-    settings.local_postgres_credentials[tenant] = {"ledger": SecretStr(PASSWORD)}
-    return pg.Accounting(CONFIG, tenant, settings)
 
 
 def entry() -> pg.Entry:
@@ -129,33 +120,6 @@ async def test_rollback_and_operation_key_conflict(app_settings: Settings) -> No
         await db.upsert(duplicate, key)
     assert await db.lookup(duplicate) is None
     assert await db.lookup(order) == saved
-
-
-async def setup_accounting(
-    client: AsyncClient, settings: Settings
-) -> tuple[str, dict[str, Any]]:
-    url, draft = await setup_orders(client, settings)
-    database(settings)
-    created = await client.post(CONNECTIONS, json=CONFIG.model_dump())
-    assert created.status_code == 201, created.text
-    assert PASSWORD not in created.text and "ledger_writer" not in created.text
-    step = json.loads((EXAMPLES / "accounting-step.json").read_text())
-    step["connection_id"] = created.json()["id"]
-    draft["definition"]["steps"].append(step)
-    return url, draft
-
-
-async def tick(sessions: Sessions, settings: Settings, count: int = 1) -> None:
-    for _ in range(count):
-        await poll(sessions, LocalBroker(sessions), settings, once=True)
-
-
-async def submit(client: AsyncClient, url: str, event: dict[str, Any]) -> str:
-    response = await client.post(
-        url + "/executions", json=event, headers={"Idempotency-Key": uuid4().hex}
-    )
-    assert response.status_code == 202, response.text
-    return "/api/v1/executions/" + response.json()["execution_id"]
 
 
 async def test_connection_approval_pinning_and_health(

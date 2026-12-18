@@ -30,15 +30,16 @@ jobs:
       - run: npx playwright install --with-deps chromium --only-shell
         working-directory: frontend
       - run: docker compose up -d --wait postgres
-      - run: docker compose build api payment-rest erp-soap worker
+      - run: docker compose build api payment-rest erp-soap logistics-sftp worker
       - run: docker compose run --rm api alembic upgrade head
       - run: uv run --locked alembic check
       - run: docker compose run --rm worker python -m integrateiq.workers --once
-      - run: docker compose up -d --wait --wait-timeout 60 api payment-rest erp-soap external-postgres
+      - run: docker compose up -d --wait --wait-timeout 60 api payment-rest erp-soap external-postgres logistics-sftp
       - run: docker compose exec -T api python - < tests/smoke_runtime.py
       - run: docker compose exec -T api python - < tests/smoke_payments.py
       - run: docker compose exec -T api python - < tests/smoke_orders.py
       - run: docker compose exec -T api python - < tests/smoke_accounting.py
+      - run: docker compose exec -T api python - < tests/smoke_sftp.py
       - run: uv run --locked pytest
         env:
           TEST_ACCOUNTING_SIMULATOR: "1"

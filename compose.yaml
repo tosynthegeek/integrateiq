@@ -8,6 +8,8 @@ services:
       LOCAL_AUTH_TOKENS:
       LOCAL_WEBHOOK_ENDPOINTS:
       LOCAL_STORAGE_PATH: /app/.local/storage
+      SFTP_HOST: logistics-sftp
+      LOCAL_SFTP_KEYS: /app/.local/sftp-keys
       ACCOUNTING_HOST: external-postgres
       LOCAL_POSTGRES_CREDENTIALS: '{"364a72f0-a6ff-5ec8-a62e-c252dd170891":{"ledger":"ledger-local-only"}}'
       SOAP_ALLOWED_ORIGINS: '["http://erp-soap:8080"]'
@@ -16,6 +18,7 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
+      - sftp_keys:/app/.local/sftp-keys:ro
       - input_data:/app/.local/storage
     depends_on:
       postgres:
@@ -27,6 +30,8 @@ services:
     command: ["python", "-m", "integrateiq.workers"]
     environment:
       APP_ENV: development
+      SFTP_HOST: logistics-sftp
+      LOCAL_SFTP_KEYS: /app/.local/sftp-keys
       ACCOUNTING_HOST: external-postgres
       LOCAL_POSTGRES_CREDENTIALS: '{"364a72f0-a6ff-5ec8-a62e-c252dd170891":{"ledger":"ledger-local-only"}}'
       SOAP_ALLOWED_ORIGINS: '["http://erp-soap:8080"]'
@@ -34,6 +39,7 @@ services:
       LOCAL_STORAGE_PATH: /app/.local/storage
       DATABASE_URL: postgresql+asyncpg://integrateiq:localdev@postgres:5432/integrateiq
     volumes:
+      - sftp_keys:/app/.local/sftp-keys:ro
       - input_data:/app/.local/storage:ro
     depends_on:
       postgres:
@@ -66,6 +72,22 @@ services:
       - "127.0.0.1:18081:8080"
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+
+  logistics-sftp:
+    build: .
+    profiles: ["demo"]
+    command: ["python", "/simulators/logistics_sftp.py"]
+    volumes:
+      - ./simulators:/simulators:ro
+      - sftp_data:/app/.local/storage
+      - sftp_keys:/app/.local/sftp-keys
+    ports:
+      - "127.0.0.1:18082:8022"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8022),timeout=3).close()"]
       interval: 5s
       timeout: 5s
       retries: 6
@@ -109,3 +131,5 @@ volumes:
   input_data:
   erp_data:
   accounting_data:
+  sftp_data:
+  sftp_keys:

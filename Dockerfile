@@ -24,7 +24,8 @@ ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY --from=build /app/.venv .venv/
 COPY alembic.ini ./
 COPY migrations/ migrations/
-RUN install -d -m 0700 -o 10001 -g 10001 /app/.local/storage
+RUN useradd --uid 10001 --user-group --no-create-home --home-dir /app --shell /usr/sbin/nologin integrateiq \
+    && install -d -m 0700 -o 10001 -g 10001 /app/.local/storage /app/.local/sftp-keys
 USER 10001:10001
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
