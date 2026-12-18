@@ -12,15 +12,24 @@ import { useRef, useState } from "react";
 import { type Api, ApiError, type Membership } from "./api";
 import { active, statuses, timestamp } from "./format";
 import { PaymentDialog } from "./PaymentDialog";
+import { RunActions } from "./RunActions";
 import { Status, TimelinePanel } from "./Timeline";
 
 const pageSize = 8;
-export function Dashboard({ api, membership }: { api: Api; membership: Membership }) {
+export function Dashboard({
+  api,
+  membership,
+  initial,
+}: {
+  api: Api;
+  membership: Membership;
+  initial: string;
+}) {
   const org = membership.organization.id;
   const [status, setStatus] = useState("");
   const [workflow, setWorkflow] = useState("");
   const [pages, setPages] = useState<string[]>([]);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(initial);
   const [checking, setChecking] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const canRun = membership.permissions.includes("workflows:run");
@@ -229,7 +238,20 @@ export function Dashboard({ api, membership }: { api: Api; membership: Membershi
           {!current ? (
             <div className="empty">Select a run to inspect its timeline.</div>
           ) : details.data ? (
-            <TimelinePanel data={details.data} name={name(details.data.workflow_id)} />
+            <>
+              <TimelinePanel data={details.data} name={name(details.data.workflow_id)} />
+              <RunActions
+                key={details.data.id + details.data.generation + details.data.status}
+                data={details.data}
+                api={api}
+                membership={membership}
+                accepted={(id) => {
+                  setSelected(id);
+                  history.refetch();
+                  if (id === current) details.refetch();
+                }}
+              />
+            </>
           ) : (
             details.isPending && <p className="empty">Loading timeline…</p>
           )}

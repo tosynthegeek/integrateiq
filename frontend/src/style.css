@@ -563,6 +563,67 @@ dialog .actions {
   }
 }
 
+.manage .summary {
+  border-bottom: 1px solid var(--line);
+}
+.manage > form {
+  margin-bottom: 22px;
+}
+.stack,
+.stack > *,
+:where(.manage) .workspace > *,
+.manage .line {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-content: start;
+}
+fieldset.stack {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.stack label {
+  display: grid;
+  gap: 6px;
+  font-weight: 550;
+}
+.stack :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+}
+.stack textarea,
+.stack pre {
+  font:
+    13px / 1.55 ui-monospace,
+    monospace;
+  background: #f7f8fc;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  padding: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: vertical;
+  max-width: 100%;
+  margin: 0;
+}
+.stack .actions,
+.manage .line {
+  flex-wrap: wrap;
+}
+.stack summary {
+  cursor: pointer;
+}
+.stack button {
+  justify-content: center;
+  white-space: normal;
+}
+
 .tabs {
   flex-wrap: wrap;
   padding-top: 16px;

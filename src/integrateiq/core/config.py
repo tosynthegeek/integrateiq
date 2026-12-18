@@ -28,6 +28,16 @@ class WebhookEndpoint(BaseModel):
     secret: SecretStr = Field(min_length=32)
 
 
+class EntraConfig(BaseModel):
+    tenant_id: UUID
+    api_id: UUID
+    client_id: UUID
+
+    @property
+    def issuer(self) -> str:
+        return f"https://login.microsoftonline.com/{self.tenant_id}/v2.0"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", hide_input_in_errors=True
@@ -42,7 +52,8 @@ class Settings(BaseSettings):
     service_bus_queue: str = Field(
         default="executions", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,128}$"
     )
-    auth_backend: Literal["disabled", "local_dev"] = "disabled"
+    auth_backend: Literal["disabled", "local_dev", "entra"] = "disabled"
+    entra: EntraConfig | None = None
     local_auth_tokens: dict[str, SecretStr] = Field(default_factory=dict)
     local_webhook_endpoints: dict[UUID, WebhookEndpoint] = Field(default_factory=dict)
     local_storage_path: Path = Path(".local/storage")
@@ -92,6 +103,11 @@ class Settings(BaseSettings):
             not url.startswith("https://") for url in self.soap_allowed_origins
         ):
             raise ValueError("Local SOAP settings require development or test")
+        if self.auth_backend == "entra":
+            if not self.entra or self.entra.api_id == self.entra.client_id:
+                raise ValueError("ENTRA requires distinct API and SPA registrations")
+            if self.local_auth_tokens:
+                raise ValueError("Remove LOCAL_AUTH_TOKENS when using Entra")
         if self.auth_backend == "local_dev":
             tokens = [
                 value.get_secret_value() for value in self.local_auth_tokens.values()

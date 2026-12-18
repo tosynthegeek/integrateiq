@@ -29,6 +29,7 @@ export type Workflow = {
   trigger: "manual" | "webhook" | "schedule" | "gateway";
 };
 export type Run = {
+  generation: number;
   id: string;
   workflow_id: string;
   workflow_version: number;
@@ -45,6 +46,7 @@ type Attempt = {
   kind: "read" | "batch" | "write" | "verify" | "reuse";
   status: string;
   trace_id: string;
+  external_reference: string | null;
   http_status: number | null;
   error_code: string | null;
   started_at: string;
@@ -84,6 +86,13 @@ export type Occurrence = {
 };
 type IncidentDetail = Incident & { occurrences: Occurrence[]; next_before: number | null };
 type Metrics = {
+  accepted: number;
+  failed: number;
+  succeeded: number;
+  outcome_unknown: number;
+  execution_latency: { p95_ms: number | null };
+  queue_lag_seconds: number;
+  expired_leases: number;
   unresolved_incidents: number;
   queue_depth: number;
   alerts: number;
@@ -138,6 +147,14 @@ export function client(token: string, tenant?: string) {
     return response.json();
   }
   return {
+    tenant,
+    get: <T>(path: string, signal: AbortSignal) => request<T>(path, { signal }),
+    send: <T>(path: string, body?: unknown, method = "POST", extra: Record<string, string> = {}) =>
+      request<T>(path, {
+        method,
+        headers: { "Content-Type": "application/json", ...extra },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
     members: (after: string, signal: AbortSignal) =>
       request<Member[]>(`members?limit=11${after ? `&after=${after}` : ""}`, { signal }),
     changeMember: (id: string, role: string, revision: number) =>
@@ -218,7 +235,7 @@ export function client(token: string, tenant?: string) {
     },
     timeline: (id: string, signal: AbortSignal) =>
       request<Timeline>(`executions/${id}`, { signal }),
-    submit(workflow: Workflow, payment: Payment, key: string) {
+    submit(workflow: Workflow, event: Payment | string, key: string) {
       return request<{ execution_id: string }>(`workflows/${workflow.id}/executions`, {
         method: "POST",
         headers: {
@@ -226,7 +243,7 @@ export function client(token: string, tenant?: string) {
           "Idempotency-Key": key,
           "Expected-Version": String(workflow.version),
         },
-        body: JSON.stringify(payment),
+        body: typeof event === "string" ? event : JSON.stringify(event),
       });
     },
   };

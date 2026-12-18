@@ -3,26 +3,9 @@ import { Inbox, Users } from "lucide-react";
 import { useState } from "react";
 import type { Api, Member, Membership } from "./api";
 import { label, timestamp } from "./format";
+import { usePages } from "./lists";
 
 type Props = { api: Api; membership: Membership; viewer: string; logout: () => void };
-
-function usePages() {
-  const [pages, setPages] = useState<string[]>([]);
-  return {
-    after: pages.at(-1) ?? "",
-    links: (next?: string) => (
-      <div className="line pagination">
-        <button type="button" disabled={!pages.length} onClick={() => setPages(pages.slice(0, -1))}>
-          Previous
-        </button>
-        <small>Page {pages.length + 1}</small>
-        <button type="button" disabled={!next} onClick={() => next && setPages([...pages, next])}>
-          Next
-        </button>
-      </div>
-    ),
-  };
-}
 
 function DeadLetters({ api, membership }: Props) {
   const page = usePages();

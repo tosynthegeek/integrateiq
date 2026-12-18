@@ -26,7 +26,7 @@ The API supports audited cancellation, same-version resume and linked replay.
 Operators can [request a repair or corrected execution](#approve-a-repair-or-correction)
 from the incident dashboard. The [Operations tab](#manage-access-and-dead-letters)
 shows delivery failures and lets admins manage access and redrive eligible messages.
-Production identity integration is planned for a later phase.
+[Microsoft Entra sign-in](#configure-microsoft-entra-sign-in) is optional.
 
 ## Run the signed order demo
 
@@ -133,7 +133,8 @@ Environment variables take precedence over the file.
 | `BROKER_BACKEND` | Worker transport. Defaults to `local` (PostgreSQL). Choose `emulator` for host Python with the loopback emulator or `service_bus` for Azure. |
 | `SERVICE_BUS_QUEUE` | Queue name for the emulator or Azure. Defaults to `executions`. |
 | `SERVICE_BUS_NAMESPACE` | Required for `service_bus`. Supply the namespace name without a domain or connection string. |
-| `AUTH_BACKEND` | Defaults to `disabled`, so protected routes reject all credentials. Use `local_dev` only in development or test. |
+| `AUTH_BACKEND` | Defaults to `disabled`, so protected routes reject all credentials. Use `local_dev` only in development or test, or `entra` for Microsoft sign-in. |
+| `ENTRA` | JSON with the directory, API and SPA application IDs. Required for `entra`. |
 | `LOCAL_AUTH_TOKENS` | JSON object mapping synthetic user subjects to distinct bearer tokens. Defaults to an empty object. |
 | `LOCAL_WEBHOOK_ENDPOINTS` | Local endpoint registrations keyed by UUID. Defaults to an empty object. Each binds one organization, workflow and signing secret. |
 | `LOCAL_STORAGE_PATH` | Directory for large inputs. Defaults to `.local/storage` for host Python. Compose uses the `input_data` volume at `/app/.local/storage`. |
@@ -197,6 +198,39 @@ organization, changed field names, timestamp and request correlation ID.
 The database rejects edits to audit history. Memberships referenced by the
 audit trail must be retained. JSON request logs use route templates and the
 response's `X-Correlation-ID` to correlate events.
+
+## Configure Microsoft Entra sign-in
+
+The API supports a single directory with independent organization memberships.
+Use two registrations in that directory. Configure the API for v2 access tokens
+and expose the delegated scope `api://<api_id>/access_as_user`. Grant that
+permission to the browser client and register its exact origin including the
+trailing slash as a single-page application redirect URI. Serve the dashboard
+and `/api/v1` on the same origin. See Microsoft's [SPA flow](https://learn.microsoft.com/en-us/entra/identity-platform/msal-authentication-flows)
+and [claims validation guidance](https://learn.microsoft.com/en-us/entra/identity-platform/claims-validation).
+
+Set the API environment and restart it. Use application IDs for the API and SPA.
+
+```dotenv
+AUTH_BACKEND=entra
+ENTRA={"tenant_id":"<directory UUID>","api_id":"<API UUID>","client_id":"<SPA UUID>"}
+LOCAL_AUTH_TOKENS={}
+```
+
+Provision the user in PostgreSQL with the trusted API access token's exact
+`iss` and `sub` values, a new UUID and a display name. The issuer must be
+`https://login.microsoftonline.com/<tenant_id>/v2.0`. A database administrator
+must bootstrap the first admin membership for each organization. An existing
+admin can then grant access to registered user IDs in **Operations**. Directory
+membership alone grants no organization access. Local demo users are separate.
+
+The browser reads public configuration from `GET /api/v1/auth/config` and uses
+authorization code with PKCE. Only the redirect state and verifier use session
+storage. The session ends on reload, expiry or app sign-out. Signing out of the
+app leaves the Microsoft account session in place. The API verifies the
+signature, issuer, times, API audience, tenant, client, delegated scope and
+registered subject. Signing keys are cached per process for an hour with
+refreshes for unknown key IDs limited to once every 30 seconds.
 
 ## Try a REST connection
 
@@ -553,9 +587,34 @@ tokens are for local development only.
 
 The dashboard uses `GET /api/v1/workflows/published` with `limit` and `after`
 to retrieve IDs, names, current versions, trigger types and the `payment_only`
-flag. Only manual payment-only workflows appear in the run form. This requires
-`operations:read`. The payment form supports the three fields above. Use the
-API for workflows requiring additional input fields.
+flag. The **Executions** shortcut shows manual payment checks. **Workflows**
+accepts JSON events for all published manual workflows.
+
+### Configure and recover an order from the dashboard
+
+1. Start the Compose API, worker, `payment-rest` and `erp-soap`. As a North
+   Store admin, open **Connections**. Register REST at `http://payment-rest:8080`
+   and SOAP at `http://erp-soap:8080`. Test the saved connections and copy
+   their IDs and revisions. Only enter secret aliases in credential fields.
+2. Create a workflow in **Workflows**. Paste the `definition` object from
+   [order-workflow.json](examples/order-workflow.json) into the draft. Set
+   each step's connection ID and revision. Save and validate the draft.
+   Use `event` and `fixtures` from [order-preview.json](examples/order-preview.json)
+   for a dry run. Publish and inspect the version history.
+3. In **Manual run**, select the published version, paste just the event with
+   a fresh order ID and confirm. The execution timeline opens automatically.
+   An unconfirmed submission can be retried with its original key.
+4. For a local failure drill, disable the SOAP connection after publication,
+   submit another event, inspect the failure, then enable the connection.
+   Preview resume on the failed run. Check the listed writes before an admin
+   authorizes recovery. Operators can preview. Cancellation remains subject
+   to the execution state. **Preview replay** creates a plan for a linked run.
+5. **Overview** shows 24-hour metrics and live queue health. **Reconciliation**
+   lists rules, run history and findings. Admins can edit rule JSON and
+   operators can start checks. Open **Incidents** to review repair proposals.
+   **Settings** lets admins rename an organization and page through
+   `GET /api/v1/audit` using `after` and `limit`. Audit entries show field names,
+   actor and resource IDs, timestamps and correlation IDs. Values stay private.
 
 ## Submit a workflow
 
@@ -1277,7 +1336,8 @@ formatting. The logical destination ID must stay stable across revisions.
 
 The attempt timeline distinguishes reads, writes, verification, reuse and
 batch imports. Batch imports use the repeatable merge described above.
-Operation keys, digests, raw content and external references remain private.
+The timeline masks opaque ERP and ledger references to their last six characters.
+Operation keys, file digests, raw content and full receipts remain private.
 Saving the proof, checkpoint and next dispatch uses one fenced transaction.
 Verification has a separate opportunity even when the last write used the
 entire attempt budget. This conservative policy can leave an execution for

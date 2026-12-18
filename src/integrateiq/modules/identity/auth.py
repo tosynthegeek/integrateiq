@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from integrateiq.core.config import Settings
+from integrateiq.modules.identity.entra import KeysUnavailable, Verifier
 from integrateiq.modules.identity.models import User
 from integrateiq.modules.identity.permissions import Permission
 from integrateiq.modules.identity.service import (
@@ -35,6 +36,20 @@ async def current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> User:
     settings: Settings = request.app.state.settings
+    if settings.auth_backend == "entra" and credentials:
+        verifier: Verifier = request.app.state.entra
+        try:
+            subject_id = await verifier.subject(credentials.credentials)
+        except KeysUnavailable:
+            raise HTTPException(503, "Identity provider unavailable") from None
+        if subject_id:
+            user = await session.scalar(
+                select(User).where(
+                    User.issuer == verifier.config.issuer, User.subject == subject_id
+                )
+            )
+            if user:
+                return user
     if settings.auth_backend == "local_dev" and credentials:
         supplied = credentials.credentials.encode()
         for subject, token in settings.local_auth_tokens.items():

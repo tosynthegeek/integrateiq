@@ -196,6 +196,7 @@ async def test_worker_recovers_lost_commit_response_and_replays_without_duplicat
         assert event["order_id"] not in history.text
         assert history.json()["status"] == "succeeded", history.text
         attempts = history.json()["steps"][2]["attempts"]
+        assert attempts[-1]["external_reference"] == "…" + str(sent[0].reference)[-6:]
         assert [(a["kind"], a["status"]) for a in attempts] == [
             ("write", "outcome_unknown"),
             ("verify", "succeeded"),

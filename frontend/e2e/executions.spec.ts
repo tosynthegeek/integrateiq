@@ -209,3 +209,98 @@ test("admin revokes and restores membership, viewer sees only delivery history",
   await expect(members).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Dead letters" })).toContainText("No dead letters");
 });
+
+test("admin publishes an order, restores a disabled destination and resumes the failed step", async ({
+  page,
+}) => {
+  test.setTimeout(60000);
+  await signIn(page, "alex");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const org = page.getByLabel("Organization");
+  await org.selectOption({ label: "North Store" });
+  page.on("dialog", (d) => d.accept());
+  await button("Overview").click();
+  await expect(page.getByText("Queue lag")).toBeVisible();
+  await button("Connections").click();
+  async function register(name: string, protocol: string, port: number) {
+    await page.getByLabel("Connection name").fill(name);
+    await page.getByLabel("Protocol").selectOption(protocol);
+    await page.getByLabel("Base URL").fill(`http://127.0.0.1:${port}`);
+    await button("Create connection").click();
+    await expect(page.getByRole("status")).toContainText(`Saved ${name}`);
+    return await page.locator("form code").innerText();
+  }
+  const rest = await register("Live payment", "rest", 18080);
+  await button("Test saved connection").click();
+  await expect(page.getByText("Healthy", { exact: true })).toBeVisible();
+  await button("New").click();
+  const soap = await register("Live ERP", "soap", 18081);
+  const { definition } = JSON.parse(readFileSync("../examples/order-workflow.json", "utf8"));
+  definition.steps[0].connection_id = rest;
+  definition.steps[1].connection_id = soap;
+  const { event, fixtures } = JSON.parse(readFileSync("../examples/order-preview.json", "utf8"));
+  event.order_id = `UI-${crypto.randomUUID()}`;
+  await button("Workflows").click();
+  await page.getByLabel("Workflow name").fill("Dispatch order");
+  await button("Create workflow").click();
+  await page.getByLabel("Definition JSON").fill(JSON.stringify(definition));
+  await button("Save draft").click();
+  await expect(page.getByRole("status")).toContainText("Draft saved");
+  await button("Validate").click();
+  await expect(page.getByRole("status")).toContainText("Draft valid");
+  await page.getByLabel("Preview JSON").fill(JSON.stringify({ event, fixtures }));
+  await button("Dry run").click();
+  await expect(page.getByRole("status")).toContainText("passed");
+  await button("Publish").click();
+  await expect(page.getByRole("status")).toContainText("Published version 1");
+  await page.getByRole("button", { name: /Version 1 · draft/ }).click();
+  await expect(page.locator("details")).toContainText("CreatePurchaseOrder");
+  async function toggle(action: string) {
+    await button("Connections").click();
+    await page.getByRole("button", { name: /Live ERP/ }).click();
+    await button(action).click();
+    await expect(button(action === "Disable" ? "Enable" : "Disable")).toBeVisible();
+  }
+  await toggle("Disable");
+  await button("Workflows").click();
+  await page.getByLabel("Published workflow").selectOption({ label: "Dispatch order · v1" });
+  await page.getByLabel("Event JSON").fill('{"total_minor":9007199254740993}');
+  await button("Run workflow").click();
+  await expect(page.getByRole("alert")).toContainText("safe whole numbers");
+  await page.getByLabel("Event JSON").fill('{"order_id":"a","order_id":"b"}');
+  await button("Run workflow").click();
+  await expect(page.getByRole("alert")).toContainText("input");
+  await page.getByLabel("Event JSON").fill(JSON.stringify(event));
+  await button("Run workflow").click();
+  const detail = page.getByRole("region", { name: "Execution details" });
+  await expect(detail).toContainText("Connection unavailable");
+  await toggle("Enable");
+  await button("Executions").click();
+  await button("Preview resume").click();
+  await expect(detail).toContainText("CreatePurchaseOrder");
+  await button("Authorize resume").click();
+  await expect(detail).toContainText("External reference");
+  await expect(detail).not.toContainText(event.order_id);
+  await button("Preview replay").click();
+  await button("Authorize replay").click();
+  await expect(detail).toContainText("Replay of");
+  await expect(detail).toContainText("Reuse");
+  await button("Settings").click();
+  const audit = page.getByRole("region", { name: "Audit history" });
+  await expect(audit).toContainText("connection.revised");
+  await expect(audit).not.toContainText(/127\.0\.0\.1|Live ERP|test-secret/);
+  await button("Reconciliation").click();
+  await expect(page.getByLabel("Rule JSON")).toBeVisible();
+  await org.selectOption({ label: "South Store" });
+  for (const name of ["Connections", "Settings", "Workflows"])
+    await expect(button(name)).toHaveCount(0);
+  await expect(page.getByLabel("Rule JSON")).toHaveCount(0);
+});
+
+test("operator can submit events but cannot edit workflows or connections", async ({ page }) => {
+  await signIn(page, "sam");
+  await page.getByRole("button", { name: "Workflows", exact: true }).click();
+  await expect(page.getByLabel("Published workflow")).toBeVisible();
+  await expect(page.getByLabel("Workflow name")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Connections|Settings/ })).toHaveCount(0);
+});

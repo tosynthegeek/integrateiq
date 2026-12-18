@@ -1,5 +1,6 @@
 """Redacted execution history and authorized recovery actions."""
 
+import re
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -61,6 +62,7 @@ class Attempt(BaseModel):
     kind: str
     status: str
     trace_id: UUID
+    external_reference: str | None = None
     http_status: int | None
     error_code: str | None
     started_at: datetime
@@ -136,6 +138,7 @@ async def timeline(execution_id: UUID, tenant: Tenant, session: Session) -> Time
             TriggerEvent.kind,
             StepExecution,
             StepAttempt,
+            StepExecution.output["external_reference"].as_string(),
         )
         .select_from(Execution)
         .join(TriggerEvent)
@@ -148,15 +151,28 @@ async def timeline(execution_id: UUID, tenant: Tenant, session: Session) -> Time
     rows = (await session.execute(query)).all()
     if not rows:
         raise HTTPException(404, "Execution not found")
-    run, correlation_id, trigger, _, _ = rows[0]
+    run, correlation_id, trigger, _, _, _ = rows[0]
     steps: list[Step] = []
-    for _, _, _, step, attempt in rows:
+    for _, _, _, step, attempt, reference in rows:
         if step is None:
             continue
         if not steps or steps[-1].step_id != step.step_id:
             steps.append(Step.model_validate(step))
         if attempt is not None:
-            steps[-1].attempts.append(Attempt.model_validate(attempt))
+            item = Attempt.model_validate(attempt)
+            # Only show the suffix of opaque ERP and accounting receipts.
+            if (
+                attempt.connector in ("soap", "postgresql")
+                and attempt.status == "succeeded"
+                and attempt.kind in ("write", "verify", "reuse")
+                and reference
+                and re.fullmatch(
+                    r"[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",
+                    reference,
+                )
+            ):
+                item.external_reference = "…" + reference[-6:]
+            steps[-1].attempts.append(item)
     return Timeline(
         **Summary.model_validate(run).model_dump(),
         correlation_id=correlation_id,

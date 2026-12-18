@@ -64,6 +64,12 @@ export function TimelinePanel({ data, name }: { data: Timeline; name: string }) 
                         " ms"}
                   </p>
                   {attempt.error_code && <p className="failure">{label(attempt.error_code)}</p>}
+                  {attempt.external_reference && (
+                    <>
+                      <small>External reference</small>
+                      <code>{attempt.external_reference}</code>
+                    </>
+                  )}
                   <small>Trace ID</small>
                   <code>{attempt.trace_id}</code>
                 </div>

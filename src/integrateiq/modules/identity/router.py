@@ -33,6 +33,20 @@ class RenameOrganization(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
+@router.get("/auth/config")
+async def auth_config(request: Request) -> dict[str, str]:
+    settings = request.app.state.settings
+    config = settings.entra
+    if settings.auth_backend == "entra" and config:
+        return {
+            "backend": "entra",
+            "authority": config.issuer,
+            "client_id": str(config.client_id),
+            "scope": f"api://{config.api_id}/access_as_user",
+        }
+    return {"backend": settings.auth_backend}
+
+
 @router.get("/me")
 async def profile(user: CurrentUser, session: Session) -> Profile:
     rows = await session.execute(

@@ -5,6 +5,7 @@ services:
     environment:
       APP_ENV: development
       AUTH_BACKEND: ${AUTH_BACKEND:-disabled}
+      ENTRA:
       LOCAL_AUTH_TOKENS:
       LOCAL_WEBHOOK_ENDPOINTS:
       LOCAL_STORAGE_PATH: /app/.local/storage
