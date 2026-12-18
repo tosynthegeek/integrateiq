@@ -22,6 +22,12 @@ from integrateiq.core.config import RestCredential, Settings
 from integrateiq.infrastructure.database import create_engine
 from integrateiq.infrastructure.local_broker import LocalJob
 from integrateiq.main import create_app
+from integrateiq.modules.assistant.models import (
+    Chunk,
+    Conversation,
+    Diagnosis,
+    Document,
+)
 from integrateiq.modules.executions.models import (
     BusinessEffect,
     Execution,
@@ -136,7 +142,17 @@ async def sessions(session: AsyncSession) -> AsyncIterator[Sessions]:
     factory = async_sessionmaker(session.bind)
     yield factory
     async with factory.begin() as db:
-        for model in (Proposal, Alert, Occurrence, Incident, AlertPolicy):
+        for model in (
+            Conversation,
+            Diagnosis,
+            Chunk,
+            Document,
+            Proposal,
+            Alert,
+            Occurrence,
+            Incident,
+            AlertPolicy,
+        ):
             await db.execute(delete(model))
         await db.execute(delete(LocalJob))
         await db.execute(delete(Outbox))

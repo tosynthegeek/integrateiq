@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Api, Incident, Membership } from "./api";
+import { useDiagnosis } from "./Diagnostics";
 import { label } from "./format";
 import { TimelinePanel } from "./Timeline";
 
@@ -10,6 +11,12 @@ export function RecoveryPanel({ api, incident, occurrence, membership }: Props) 
   const allowed = (permission: string) => membership.permissions.includes(permission);
   const cache = useQueryClient();
   const [fixtures, setFixtures] = useState("");
+  const report = useDiagnosis(api, incident, allowed("incidents:diagnose"));
+  const [cite, setCite] = useState("");
+  const available =
+    !report.isError && report.data?.status === "complete" && report.data.occurrence === occurrence
+      ? report.data.id
+      : null;
   const history = useQuery({
     queryKey: ["incidents", org, "proposals", incident.id, occurrence],
     queryFn: ({ signal }) => api.proposals(incident.id, occurrence, signal),
@@ -27,7 +34,13 @@ export function RecoveryPanel({ api, incident, occurrence, membership }: Props) 
   const submit = useMutation({
     mutationFn: async (action: "propose" | "approve" | "apply") => {
       if (action === "propose")
-        return api.propose(incident, occurrence, JSON.parse(fixtures.trim() || "{}"));
+        return api.propose(
+          incident,
+          occurrence,
+          JSON.parse(fixtures.trim() || "{}"),
+          cite || undefined,
+          proposal?.id,
+        );
       if (!proposal) throw new Error("Missing proposal");
       return api.reviewProposal(proposal, action);
     },
@@ -65,6 +78,15 @@ export function RecoveryPanel({ api, incident, occurrence, membership }: Props) 
           <small>
             Proposal {proposal.id} · revision {proposal.revision}
           </small>
+          {proposal.plan.citation && (
+            <details>
+              <summary>Diagnosis · {label(proposal.plan.citation.category)}</summary>
+              <small>{proposal.plan.citation.diagnosis_id}</small>
+              {proposal.plan.citation.evidence_ids.map((id) => (
+                <small key={id}>{id}</small>
+              ))}
+            </details>
+          )}
           <p>Carry forward · {proposal.plan.carried.map(label).join(", ") || "No steps"}</p>
           <p>Start at · {label(proposal.plan.start_step)}</p>
           {proposal.plan.writes.map((write) => (
@@ -118,6 +140,18 @@ export function RecoveryPanel({ api, incident, occurrence, membership }: Props) 
               ? "Check this finding for a single-record repair. The worker verifies the destination before writing."
               : "Publish the correction first. Preview uses the latest version and the original event."}
           </p>
+          {(available || cite) && (
+            <label>
+              <input
+                type="checkbox"
+                checked={!!cite}
+                onChange={(e) => setCite(e.target.checked ? (available ?? "") : "")}
+              />
+              {cite && available !== cite
+                ? "Diagnosis changed. Clear selection and review again."
+                : "Attach the current diagnosis and its sources"}
+            </label>
+          )}
           {!repair && (
             <details>
               <summary>Read fixtures for remaining steps</summary>
@@ -131,10 +165,17 @@ export function RecoveryPanel({ api, incident, occurrence, membership }: Props) 
           )}
           <button
             type="button"
-            disabled={submit.isPending}
-            onClick={() => submit.mutate("propose")}
+            disabled={submit.isPending || (!!cite && available !== cite)}
+            onClick={() => {
+              if (
+                !proposal ||
+                window.confirm("Replace this plan? Any existing approval will no longer apply.")
+              )
+                submit.mutate("propose");
+            }}
           >
-            Preview and request {repair ? "repair" : "correction"}
+            {proposal ? "Replace plan and request" : "Preview and request"}{" "}
+            {repair ? "repair" : "correction"}
           </button>
         </>
       )}

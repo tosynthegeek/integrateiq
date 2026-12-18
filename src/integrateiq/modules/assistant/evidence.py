@@ -1,6 +1,7 @@
 """Exclude workflow names, mappings, business identifiers and payloads."""
 
 from dataclasses import dataclass
+from typing import Any
 
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -130,20 +131,11 @@ async def collect(db: AsyncSession, incident: Incident) -> Evidence:
             )
         )
         if len(definitions) == 2:
-            before, after = ({s["id"]: s for s in d["steps"]} for d in definitions)
-            changes = sum(
-                before.get(k) != after.get(k) for k in before.keys() | after.keys()
-            )
-            mapped = sum(
-                before[k]["mapping"] != after[k]["mapping"]
-                for k in before.keys() & after.keys()
-            )
             facts.append(
                 Fact(
                     id=f"version:{incident.workflow_id}:{version}",
-                    observation=(
-                        f"Compared with v{version - 1}, {changes} steps differ, "
-                        f"including {mapped} changed mappings."
+                    observation=differences(
+                        definitions[0], definitions[1], version - 1
                     ),
                 )
             )
@@ -168,3 +160,24 @@ async def collect(db: AsyncSession, incident: Incident) -> Evidence:
             )
         )
     return Evidence(code, incident.category, status, version, facts, [])
+
+
+def differences(old: dict[str, Any], new: dict[str, Any], base: int) -> str:
+    before, after = ({s["id"]: s for s in d["steps"]} for d in (old, new))
+    changes = sum(before.get(k) != after.get(k) for k in before.keys() | after.keys())
+    mapped = sum(
+        before[k]["mapping"] != after[k]["mapping"]
+        for k in before.keys() & after.keys()
+    )
+    schemas = sum(
+        (before[k].get("mapping") or {}).get("source_schema")
+        != (after[k].get("mapping") or {}).get("source_schema")
+        for k in before.keys() & after.keys()
+    )
+    config = sum(
+        old.get(k) != new.get(k) for k in (old.keys() | new.keys()) - {"steps"}
+    )
+    return (
+        f"Compared with v{base} · steps changed {changes} · mappings changed {mapped} "
+        f"· source schemas changed {schemas} · other settings changed {config}."
+    )

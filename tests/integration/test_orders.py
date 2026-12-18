@@ -23,6 +23,7 @@ from integrateiq.connectors.soap import OrderReceipt, Orders
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure.broker import DeadLetterReason
 from integrateiq.infrastructure.local_broker import LocalBroker
+from integrateiq.modules.assistant import queue
 from integrateiq.workers.__main__ import poll
 from integrateiq.workers.publisher import publish_next
 
@@ -441,11 +442,45 @@ async def test_corrected_version_keeps_paid_step_and_audits_approval(
     assert (await client.post(root, json=body)).status_code == 409
     field["from"] = "event.customer.name"
     await publish_next(4)
+    app_settings.ai_backend = "fixture"
+    endpoint = "/api/v1/incidents/" + incident["id"] + "/diagnose"
+    docs = "/api/v1/documents"
+    guide = await client.post(
+        docs,
+        json={
+            "title": "ERP mapping",
+            "content": "Review the source field.",
+            "approved": True,
+        },
+    )
+    assert guide.status_code == 201
+    report = (await client.post(endpoint, json=FIRST)).json()
+    assert await queue.process(sessions, app_settings)
+    chats = "/api/v1/assistant/conversations"
+    chat = (await client.post(chats)).json()
+    comparison = await client.post(
+        f"{chats}/{chat['id']}/messages",
+        json={
+            "expected_revision": 0,
+            "question": "Compare published versions",
+            "scope": {"workflow_id": incident["workflow_id"], "base": 1, "target": 4},
+        },
+    )
+    assert (
+        "mappings changed 1" in comparison.text
+        and "CustomerName" not in comparison.text
+    )
+    assert (
+        await client.post(root, json={**body, "diagnosis_id": str(uuid4())})
+    ).status_code == 409
+    body["diagnosis_id"] = report["id"]
 
     async def request_plan() -> str:
         result = await client.post(root, json=body, headers=headers("sam"))
         assert result.status_code == 201, result.text
         plan = result.json()["plan"]
+        assert plan["citation"]["diagnosis_id"] == report["id"]
+        assert f"incident:{incident['id']}:1" in plan["citation"]["evidence_ids"]
         assert plan["carried"] == [payment["id"]]
         assert [item["step_id"] for item in plan["writes"]] == [create["id"]]
         assert order_id not in result.text and "A & B" not in result.text
@@ -463,6 +498,24 @@ async def test_corrected_version_keeps_paid_step_and_audits_approval(
         )
     ).status_code == 404
     assert (await client.post(path + "/approve", json=FIRST)).status_code == 200
+    # Revoking a reference invalidates approval before dispatch.
+    assert (
+        await client.delete(f"{docs}/{guide.json()['id']}?expected_version=1")
+    ).status_code == 204
+    assert (await client.post(path + "/apply", json=second)).status_code == 409
+    report = (await client.post(endpoint, json=FIRST)).json()
+    assert await queue.process(sessions, app_settings)
+    body["diagnosis_id"] = report["id"]
+    # Editing an approved request creates a separate revision-one plan.
+    old = path
+    body["replaces"] = old.rsplit("/", 1)[1]
+    path = await request_plan()
+    assert path != old
+    assert (await client.post(old + "/apply", json=second)).status_code == 409
+    assert (await client.post(path + "/apply", json=second)).status_code == 409
+    assert (await client.post(root, json=body)).status_code == 409
+    assert (await client.post(path + "/approve", json=FIRST)).status_code == 200
+    body.pop("replaces")
     draft["definition"]["retry_policy"] = {"max_attempts": 4}
     await publish_next(5)
     assert (await client.post(path + "/apply", json=second)).status_code == 409

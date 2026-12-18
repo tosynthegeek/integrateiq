@@ -7,6 +7,8 @@ import { type Props, useList } from "./lists";
 type Reference = { id: string; version: number; title: string; parts: number; approved_at: string };
 type Passage = { id: string; title: string; version: number; number: number; content: string };
 type Report = {
+  id: string | null;
+  occurrence: number | null;
   status: string;
   deployment: string;
   prompt_version: string;
@@ -23,14 +25,20 @@ type Report = {
   } | null;
 };
 
-export function Diagnostics({ api, incident }: { api: Api; incident: Incident }) {
+export function useDiagnosis(api: Api, incident: Incident, enabled = true) {
   const path = `incidents/${incident.id}`;
-  const current = useQuery({
+  return useQuery({
+    enabled,
     queryKey: ["diagnosis", api.tenant, incident.id, incident.revision],
     queryFn: ({ signal }) => api.get<Report>(`${path}/diagnosis`, signal),
     refetchInterval: (q) =>
       ["running", "pending"].includes(q.state.data?.status ?? "") ? 2000 : 15000,
   });
+}
+
+export function Diagnostics({ api, incident }: { api: Api; incident: Incident }) {
+  const path = `incidents/${incident.id}`;
+  const current = useDiagnosis(api, incident);
   const start = useMutation({
     mutationFn: () =>
       api.send<Report>(`${path}/diagnose`, { expected_revision: incident.revision }),

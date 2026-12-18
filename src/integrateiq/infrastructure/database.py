@@ -46,6 +46,7 @@ async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
                     "SELECT 1 FROM documents UNION ALL "
                     "SELECT 1 FROM document_chunks UNION ALL "
                     "SELECT 1 FROM diagnoses UNION ALL "
+                    "SELECT 1 FROM assistant_conversations UNION ALL "
                     "SELECT 1 FROM proposals UNION ALL "
                     "SELECT 1 FROM incidents UNION ALL "
                     "SELECT 1 FROM incident_occurrences UNION ALL "

@@ -10,7 +10,6 @@ from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
     Index,
-    UniqueConstraint,
     func,
     text,
 )
@@ -53,13 +52,15 @@ class Proposal(Base):
             )
             for actor in ("requested_by", "approved_by", "applied_by")
         ),
-        UniqueConstraint(
+        Index(
+            "uq_proposal_plan",
             "organization_id",
             "incident_id",
             "occurrence",
             "incident_revision",
             "target_version",
-            name="uq_proposal_plan",
+            unique=True,
+            postgresql_where=text("NOT superseded"),
         ),
         Index(
             "uq_applied_occurrence",
@@ -88,6 +89,7 @@ class Proposal(Base):
     target_version: Mapped[int]
     kind: Mapped[str]
     plan: Mapped[dict[str, Any]] = mapped_column(JSON)
+    superseded: Mapped[bool] = mapped_column(server_default=text("false"))
     revision: Mapped[int] = mapped_column(default=1)
     requested_by: Mapped[UUID]
     requested_at: Mapped[datetime] = mapped_column(

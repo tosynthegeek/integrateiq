@@ -4,6 +4,7 @@ services:
     profiles: ["app"]
     environment:
       APP_ENV: development
+      ASSISTANT_RETENTION_HOURS: ${ASSISTANT_RETENTION_HOURS:-24}
       AI_BACKEND: ${AI_BACKEND:-disabled}
       AUTH_BACKEND: ${AUTH_BACKEND:-disabled}
       ENTRA:

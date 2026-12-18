@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     service_bus_queue: str = Field(
         default="executions", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,128}$"
     )
+    assistant_retention_hours: int = Field(default=24, ge=1, le=720)
     ai_backend: Literal["disabled", "fixture", "azure"] = "disabled"
     retrieval_backend: Literal["postgres", "azure"] = "postgres"
     azure_openai_endpoint: str | None = Field(

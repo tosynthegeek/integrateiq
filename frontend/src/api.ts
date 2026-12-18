@@ -106,6 +106,7 @@ export type Proposal = {
   kind: "repair" | "correction";
   target_version: number;
   plan: {
+    citation: { diagnosis_id: string; category: string; evidence_ids: string[] } | null;
     base_version: number;
     carried: string[];
     start_step: string;
@@ -179,7 +180,13 @@ export function client(token: string, tenant?: string) {
       }),
     proposals: (id: string, number: number, signal: AbortSignal) =>
       request<Proposal[]>(`proposals?incident_id=${id}&occurrence=${number}`, { signal }),
-    propose: (incident: Incident, number: number, fixtures: unknown) =>
+    propose: (
+      incident: Incident,
+      number: number,
+      fixtures: unknown,
+      diagnosisId?: string,
+      replaces?: string,
+    ) =>
       request<Proposal>("proposals", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -188,6 +195,8 @@ export function client(token: string, tenant?: string) {
           occurrence: number,
           expected_revision: incident.revision,
           fixtures,
+          diagnosis_id: diagnosisId,
+          replaces,
         }),
       }),
     reviewProposal: (proposal: Proposal, action: "approve" | "apply") =>

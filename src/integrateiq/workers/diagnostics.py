@@ -2,25 +2,32 @@
 
 import argparse
 import asyncio
+from time import monotonic
 
 import structlog
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure.database import create_engine
+from integrateiq.modules.assistant.conversations import purge
 from integrateiq.modules.assistant.queue import process
 
 log = structlog.get_logger()
 
 
 async def run(settings: Settings, *, once: bool, index: bool = False) -> None:
-    if settings.ai_backend == "disabled":
-        return
+    cleanup_at = 0.0
     engine = create_engine(settings)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
         while True:
             try:
+                if not index and monotonic() >= cleanup_at:
+                    async with sessions.begin() as db:
+                        more = await purge(db)
+                    cleanup_at = monotonic() + (0 if more else 60)
+                if settings.ai_backend == "disabled":
+                    return
                 if index:
                     from integrateiq.modules.assistant.azure import synchronize
 

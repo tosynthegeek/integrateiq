@@ -131,3 +131,25 @@ class Diagnosis(Base):
     tokens: Mapped[int | None]
     deployment: Mapped[str]
     prompt_version: Mapped[str]
+
+
+class Conversation(Base):
+    __tablename__ = "assistant_conversations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "user_id"],
+            ["memberships.organization_id", "memberships.user_id"],
+            name="fk_conversation_owner",
+        ),
+        Index("ix_conversation_expiry", "expires_at"),
+        Index("ix_conversation_recent", "organization_id", "created_at"),
+    )
+    organization_id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    history: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    attempts: Mapped[int] = mapped_column(default=0)

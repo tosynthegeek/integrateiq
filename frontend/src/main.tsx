@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ArrowRight, Building2, GitFork, KeyRound, LogOut } from "lucide-react";
 import { type FormEvent, StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Assistant } from "./Assistant";
 import { ApiError, client } from "./api";
 import { initialize, type Login, type Session, signIn } from "./auth";
 import { Connections } from "./Connections";
@@ -95,7 +96,7 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
   const props = { api, membership };
   const tabs = ["Overview", "Executions", "Incidents", "Reconciliation", "Operations"];
   if (membership.permissions.includes("workflows:run")) tabs.splice(1, 0, "Workflows");
-  if (membership.permissions.includes("incidents:diagnose")) tabs.push("Documents");
+  if (membership.permissions.includes("incidents:diagnose")) tabs.push("Documents", "Assistant");
   if (membership.permissions.includes("connections:manage")) tabs.push("Connections");
   if (membership.permissions.includes("organization:manage")) tabs.push("Settings");
   const visible = tabs.includes(tab) ? tab : "Executions";
@@ -158,7 +159,16 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
           </button>
         ))}
       </nav>
-      {visible === "Documents" ? (
+      {visible === "Assistant" ? (
+        <Assistant
+          {...props}
+          key={org}
+          openExecution={(id) => {
+            show(id);
+            setTab("Executions");
+          }}
+        />
+      ) : visible === "Documents" ? (
         <Documents {...props} key={org} />
       ) : visible === "Overview" ? (
         <Overview {...props} key={org} />

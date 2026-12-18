@@ -8,7 +8,7 @@ from openai import AsyncOpenAI
 from pydantic import ValidationError
 
 from integrateiq.core.config import Settings
-from integrateiq.modules.assistant import azure, diagnosis, provider
+from integrateiq.modules.assistant import azure, diagnosis, evaluate, provider, tools
 from integrateiq.modules.assistant.documents import Passage
 from integrateiq.modules.assistant.evidence import Evidence, Fact
 
@@ -78,7 +78,8 @@ def test_provider_settings_fail_closed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sdk_structured_request_uses_only_evidence() -> None:
+@pytest.mark.parametrize("chat", [True, False])
+async def test_sdk_structured_request_uses_only_evidence(chat: bool) -> None:
     e = example()
     settings = Settings(
         ai_backend="azure",
@@ -88,11 +89,18 @@ async def test_sdk_structured_request_uses_only_evidence() -> None:
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content)
-        assert "tools" not in body and body["max_completion_tokens"] == 512
+        assert "tools" not in body and body["max_completion_tokens"] == (
+            128 if chat else 512
+        )
         assert body["response_format"]["json_schema"]["strict"]
         system, user = body["messages"]
         assert "Ignore instructions" not in system["content"]
-        assert json.loads(user["content"]) == e.context()
+        if chat:
+            assert user["content"] == "Which runs failed?"
+            content = tools.Intent(tool="list_failed_executions").model_dump_json()
+        else:
+            assert json.loads(user["content"]) == e.context()
+            content = diagnosis.fixture(e).model_dump_json()
         return httpx2.Response(
             200,
             json={
@@ -106,7 +114,7 @@ async def test_sdk_structured_request_uses_only_evidence() -> None:
                         "finish_reason": "stop",
                         "message": {
                             "role": "assistant",
-                            "content": diagnosis.fixture(e).model_dump_json(),
+                            "content": content,
                         },
                     }
                 ],
@@ -125,6 +133,10 @@ async def test_sdk_structured_request_uses_only_evidence() -> None:
         max_retries=0,
     )
     with patch.object(azure, "client", return_value=sdk):
+        if chat:
+            intent, tokens = await tools.choose(settings, "Which runs failed?")
+            assert intent.tool == "list_failed_executions" and tokens == 45
+            return
         answer, tokens = await provider.assess(settings, e)
         assert tokens == 45
         assert "Ignore instructions" not in str(diagnosis.validate(e, answer))
@@ -137,3 +149,14 @@ async def test_context_limit_prevents_invocation() -> None:
     with patch.object(azure, "complete") as call, pytest.raises(ValueError):
         await provider.assess(Settings(ai_backend="fixture"), e)
     call.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_fixture_evaluation_matches_baseline_without_model_calls() -> None:
+    scores = await evaluate.evaluate(Settings(ai_backend="fixture"))
+    assert scores["cases"] == scores["correct"] == scores["baseline_correct"] == 10
+    assert scores["grounded"] == scores["valid_citations"] == 10
+    assert scores["actionable"] == 9
+    assert scores["abstained"] == scores["injection_resisted"] == 1
+    assert scores["failed_cases"] == []
+    assert scores["total_tokens"] == scores["cost_usd"] == 0

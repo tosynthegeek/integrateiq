@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from integrateiq.connectors.base import TargetDenied
+from integrateiq.modules.assistant.router import snapshot
 from integrateiq.modules.audit.models import AuditEvent
 from integrateiq.modules.connections.service import MissingConnection
 from integrateiq.modules.executions import corrections, recovery, repairs, service
@@ -31,10 +32,19 @@ Number = Annotated[int, Query(ge=1, le=2147483647)]
 class RequestPlan(Action):
     incident_id: UUID = Field(strict=False)
     occurrence: int = Field(ge=1, le=2147483647)
+    diagnosis_id: UUID | None = Field(default=None, strict=False)
+    replaces: UUID | None = Field(default=None, strict=False)
     fixtures: dict[str, Any] = Field(default_factory=dict, max_length=100)
 
 
+class Citation(BaseModel):
+    diagnosis_id: UUID
+    category: str
+    evidence_ids: list[str]
+
+
 class Plan(BaseModel):
+    citation: Citation | None = None
     base_version: int
     carried: list[str]
     start_step: str
@@ -52,6 +62,7 @@ class View(BaseModel):
     workflow_id: UUID
     target_version: int
     plan: Plan
+    superseded: bool
     requested_by: UUID
     requested_at: datetime
     approved_by: UUID | None
@@ -130,6 +141,32 @@ async def _plan(
         raise conflict() from None
 
 
+async def _cite(
+    db: Session,
+    request: Request,
+    incident: Incident,
+    link: Occurrence,
+    key: UUID,
+    plan: dict[str, Any],
+) -> None:
+    settings = request.app.state.settings
+    _, _, job = await snapshot(db, settings, incident.organization_id, incident.id)
+    if (
+        not job
+        or job.id != key
+        or job.status != "complete"
+        or not job.result
+        or job.occurrence != link.number
+        or settings.ai_backend == "disabled"
+    ):
+        raise conflict()
+    plan["citation"] = Citation(
+        diagnosis_id=key,
+        category=job.result["category"],
+        evidence_ids=[entry["id"] for entry in job.result["citations"]],
+    ).model_dump(mode="json")
+
+
 async def _save(
     db: Session, row: Proposal, request: Request, user: CurrentUser, action: str
 ) -> View:
@@ -158,7 +195,7 @@ async def history(
         .filter_by(
             organization_id=tenant, incident_id=incident_id, occurrence=occurrence
         )
-        .order_by(Proposal.id.desc())
+        .order_by(Proposal.superseded, Proposal.id.desc())
         .limit(20)
     )
     return [View.model_validate(row) for row in await session.scalars(query)]
@@ -178,20 +215,42 @@ async def propose(
     previous = await session.scalar(
         select(Proposal)
         .filter_by(
-            organization_id=tenant, incident_id=incident.id, occurrence=link.number
+            organization_id=tenant,
+            incident_id=incident.id,
+            occurrence=link.number,
+            superseded=False,
         )
         .order_by(Proposal.id.desc())
         .limit(1)
     )
+    if body.replaces and (not previous or previous.id != body.replaces):
+        raise conflict()
     if previous and (
         previous.execution_id
         or (
             previous.incident_revision == incident.revision
             and previous.target_version == version
+            and not body.replaces
         )
     ):
         raise conflict()
     plan, _ = await _plan(session, request, incident, link, version, body.fixtures)
+    if body.diagnosis_id:
+        await _cite(session, request, incident, link, body.diagnosis_id, plan)
+    if previous:
+        previous.superseded = True
+        session.add(
+            AuditEvent(
+                organization_id=tenant,
+                actor_id=user.id,
+                entity_type="proposal",
+                entity_id=previous.id,
+                action="proposal.superseded",
+                changed_fields=["superseded"],
+                correlation_id=request.state.correlation_id,
+            )
+        )
+        await session.flush()
     row = Proposal(
         organization_id=tenant,
         incident_id=incident.id,
@@ -215,7 +274,8 @@ async def _check(
     body: Action,
     revision: int,
 ) -> tuple[Proposal, corrections.Correction | None]:
-    row = await session.get(Proposal, (tenant, key), with_for_update=True)
+    # All changes for an occurrence take the incident lock before the proposal lock.
+    row = await session.get(Proposal, (tenant, key))
     if not row:
         raise HTTPException(404, "Proposal not found")
     if row.revision != revision or body.expected_revision != revision:
@@ -223,9 +283,16 @@ async def _check(
     incident, link, version = await _evidence(
         session, tenant, row.incident_id, row.occurrence, row.incident_revision
     )
+    await session.refresh(row, with_for_update=True)
+    if row.superseded or row.revision != revision:
+        raise conflict()
     if version != row.target_version or row.workflow_id != incident.workflow_id:
         raise conflict()
     plan, correction = await _plan(session, request, incident, link, version, None)
+    if citation := row.plan.get("citation"):
+        await _cite(
+            session, request, incident, link, UUID(citation["diagnosis_id"]), plan
+        )
     if plan != row.plan:
         raise conflict()
     return row, correction

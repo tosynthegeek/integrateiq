@@ -206,6 +206,20 @@ async def test_one_alert_for_a_page_and_no_duplicate_findings(
     items = (await client.get(url)).json()["occurrences"]
     assert {row["finding_number"] for row in items} == set(range(1, 7))
     assert sum(row["alert"] is not None for row in items) == 1
+    app_settings.ai_backend = "fixture"
+    chats = "/api/v1/assistant/conversations"
+    chat = (await client.post(chats)).json()
+    response = await client.post(
+        f"{chats}/{chat['id']}/messages",
+        json={
+            "expected_revision": 0,
+            "question": "Show reconciliation findings",
+            "scope": {"run_id": items[0]["run_id"]},
+        },
+    )
+    facts = response.json()["history"][0]["answer"]["facts"]
+    assert len(facts) == 6 and all(f["observation"] == "missing" for f in facts)
+    assert "observed_count" not in response.text and "record_key" not in response.text
 
 
 def customer(key: str) -> batch.Customer:

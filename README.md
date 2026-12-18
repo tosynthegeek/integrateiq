@@ -646,7 +646,7 @@ curl -i "http://127.0.0.1:8000/api/v1/workflows/$WORKFLOW_ID/executions" \
 
 ### Call a published gateway
 
-Apply migration `0017` and restart the API and workers. Follow the payment
+Apply migration `0018` and restart the API and workers. Follow the payment
 publication steps with a new workflow and set `definition.trigger` to
 `{"type":"gateway"}`. Use its workflow UUID as the operation ID. Admins
 and operators can call one unconditional payment read or SOAP
@@ -1000,7 +1000,7 @@ provide a cross-system snapshot or perform repairs.
 
 ## Triage incidents
 
-Upgrade PostgreSQL to migration `0017` and restart the API and workers.
+Upgrade PostgreSQL to migration `0018` and restart the API and workers.
 Incident collection begins with new terminal failures, exhausted retries,
 unknown outcomes and reconciliation findings. Existing history stays as-is.
 
@@ -1058,7 +1058,7 @@ the age of the oldest unfinished scan. Both lags are in seconds.
 
 ## Diagnose an incident
 
-Apply migration `0017`. The API and diagnostic worker need the same settings.
+Apply migration `0018`. The API and diagnostic worker need the same settings.
 The normal integration worker, incident reporting and reconciliation operate
 independently. With local authentication already configured, run the following
 from the repository root for an offline demonstration.
@@ -1110,6 +1110,66 @@ A 15-second inference budget, 8 KiB evidence limit, one chat call and
 512 completion tokens bound each request. An optional search embedding adds
 one extra call. Indexing uses a separate worker and has separate provider costs.
 
+### Ask the assistant
+
+Open **Assistant** as an operator or admin. Select a recent incident and
+ask why it failed. For a hypothesis, first request a diagnosis in **Incidents**.
+Ask which runs were affected, then choose **Use for timeline** and send the
+follow-up. Each response shows the observed evidence and source IDs separately
+from any hypothesis or review advice. Previous answers are snapshots. Recheck
+the incident before acting. The fixture uses keyword routing.
+
+The API accepts the same tenant and bearer headers as diagnosis.
+
+1. `POST /api/v1/assistant/conversations` creates a private conversation.
+2. `POST /api/v1/assistant/conversations/{id}/messages` accepts a question,
+   the returned revision and optional filters. For example, send
+   `{"question":"Which runs failed?","expected_revision":0,"scope":{"day":"2026-12-18"}}`.
+   Omit `scope` to reuse the last successful filters or send `{}` to clear them.
+3. `GET /api/v1/assistant/conversations/{id}` returns snapshots and the latest
+   revision to the owner in that organization. Refresh after an error.
+   A failed provider request consumes an attempt.
+
+| Question | Scope and result limit |
+| --- | --- |
+| Why did this incident fail? What should I verify before replay? | `incident_id` for observations and the current diagnosis when available |
+| Which runs failed? | Optional `workflow_id`, `incident_id` and UTC creation `day`, latest 10 failures |
+| Show the execution timeline | `execution_id`, first 12 facts with a link to the full execution |
+| Compare versions | `workflow_id`, `base` and `target` for published step, mapping, schema and configuration change counts |
+| Search documents for ERP | Up to four active PostgreSQL excerpts. Treat document contents as untrusted text. |
+| Show reconciliation findings | `run_id`, first 10 finding types and IDs without record keys |
+
+In Azure mode the API identity needs inference access. Only the current
+question goes to the intent classifier. Keep secrets, personal data and raw
+events out of questions. The server validates IDs separately and rechecks
+permissions before the lookup. Each turn permits one lookup, up to 320
+question characters, 128 completion tokens, 16 KiB of answer data and a
+15-second processing timeout. A tenant can start five conversations per
+minute with ten attempts each. Conversation data stays in PostgreSQL for
+`ASSISTANT_RETENTION_HOURS` (default 24, range 1–720). Expiry blocks reads
+immediately. The diagnostics worker removes expired rows in batches of 100.
+Run `python -m integrateiq.workers.diagnostics --once` for one cleanup batch
+even when AI is disabled. Reference changes hide earlier incident and
+document answers. Stored snapshots remain until cleanup.
+
+### Evaluate diagnosis
+
+Run `uv run --locked python -m integrateiq.modules.assistant.evaluate` for the
+offline synthetic checks. The local run matched all 10 labels for both the
+fixture and deterministic baseline. All 10 citation sets were valid, all
+10 included the required facts, and all nine actionable cases contained the
+expected review cue. The unknown case abstained and the malicious reference
+failed to redirect the diagnosis. Total fixture time was 1.31 ms with zero
+model tokens and zero inference cost. These are contract checks using the
+same classifier on both sides. PostgreSQL integration tests separately
+verify tenant isolation and access after revocation.
+
+With explicit approval for paid calls, an Azure configuration and an
+authorized managed identity, append `--azure` for a separate model run.
+Check `failed_cases` and deployment usage before comparing scores. Token totals
+cover returned usage. Azure cost is reported as unknown and must be checked
+against the deployment bill. No paid results are included here.
+
 ### Optional Azure adapters
 
 For an authorized environment use `AI_BACKEND=azure`, set
@@ -1134,13 +1194,20 @@ supports `--once` for a single poll.
 
 ## Approve a repair or correction
 
-Apply migration `0017` and restart the API and execution workers together.
+Apply migration `0018` and restart the API and execution workers together.
 In **Incidents**, expand **View evidence** on an open or acknowledged
 occurrence. An operator or admin can preview and request a plan. An admin
 reviews the version, carried steps and possible writes, then confirms
 **Approve plan** and **Apply and queue** separately. One admin can perform
 both actions. Check the resulting execution and verify the destination
 before resolving the incident. Each transition records the actor and time.
+
+If the latest occurrence has a completed diagnosis, select **Attach the
+current diagnosis and its sources** to cite it. The server derives the
+category and evidence IDs from the current report. It rechecks the report
+at approval and dispatch. Changing the references invalidates cited plans.
+Replace a stale request to create a new plan with separate approval. Prior
+plans remain in history as superseded. Applied plans cannot be replaced.
 
 ### Correct a failed mapping
 
@@ -1195,14 +1262,14 @@ refresh the evidence and review the plan again.
 
 | Request under `/api/v1` | Body or result |
 | --- | --- |
-| `POST /proposals` | Send `incident_id`, `occurrence`, the incident's `expected_revision` and optional `fixtures` for remaining reads. Returns a validated plan at revision 1 without partner writes. |
+| `POST /proposals` | Send `incident_id`, `occurrence`, the incident's `expected_revision` and optional `fixtures` for remaining reads. Optionally supply `diagnosis_id` for citations and `replaces` with the current proposal ID to replace the request. Returns a validated plan at revision 1 without partner writes. |
 | `GET /proposals?incident_id={id}&occurrence=1` | Latest 20 plans for that occurrence, newest first. |
 | `POST /proposals/{id}/approve` | Send `{"expected_revision":1}`. Approval moves the proposal to revision 2. |
 | `POST /proposals/{id}/apply` | Send `{"expected_revision":2}`. HTTP 202 includes the queued `execution_id`. Track it under `GET /executions/{id}`. |
 
 ## Manage access and dead letters
 
-After migration `0017`, open **Operations** in the dashboard. All routes below
+After migration `0018`, open **Operations** in the dashboard. All routes below
 require a bearer token and `X-Organization-ID`. List routes take `limit` (1–100)
 and `after` (the last row's UUID).
 
