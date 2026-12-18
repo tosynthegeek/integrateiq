@@ -249,7 +249,27 @@ async def test_proven_unsent_retry_uses_original_key(
     assert len(partner.records) == 1
 
 
-@pytest.mark.parametrize("error", [writes.NotSent, writes.Rejected])
+async def test_denied_write_requires_approval_on_original_execution(
+    client: AsyncClient, sessions: Sessions, partner: FakeDestination
+) -> None:
+    first = await submit(client, sessions)
+    with patch.object(partner, "send", side_effect=writes.AccessDenied):
+        await process(sessions, partner)
+    run = await load(sessions, first.execution_id)
+    assert run.status == "failed" and run.failure_code == "write_access_denied"
+    assert run.verification_key is None and run.next_attempt_at is None
+    assert not await process(sessions, partner)
+    duplicate = await submit(client, sessions)
+    await process(sessions, partner)
+    assert (
+        await load(sessions, duplicate.execution_id)
+    ).failure_code == "effect_retry_pending"
+    assert not partner.sends and not partner.lookups
+
+
+@pytest.mark.parametrize(
+    "error", [writes.NotSent, writes.Rejected, writes.AccessDenied]
+)
 async def test_terminal_refusal_or_exhaustion_blocks_later_sends(
     client: AsyncClient,
     sessions: Sessions,

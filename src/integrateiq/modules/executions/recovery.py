@@ -38,6 +38,7 @@ RESUMABLE = {
     "order_not_found",
     "ledger_entry_not_found",
     "shipment_not_found",
+    "write_access_denied",
     "target_denied",
     "invalid_response",
     "invalid_soap_response",
@@ -264,20 +265,28 @@ async def review(
         session, tenant, {step.pin for step in steps}, settings, lock=lock
     )
     writes = _writes(steps)
-    if mode == "replay" and writes:
+    if mode == "replay":
         # A changed destination could bypass deduplication. Compare like operations.
         rows = await session.execute(
-            select(BusinessEffect.operation, BusinessEffect.destination_id)
+            select(
+                BusinessEffect.operation,
+                BusinessEffect.destination_id,
+                BusinessEffect.status,
+            )
             .join(StepAttempt)
             .where(
                 BusinessEffect.organization_id == tenant,
-                BusinessEffect.status == "confirmed",
+                BusinessEffect.status.in_(("confirmed", "retryable")),
                 StepAttempt.execution_id.in_(family),
             )
             .distinct()
         )
         confirmed: dict[str, set[UUID]] = {}
-        for action, destination in rows:
+        for action, destination, status in rows:
+            # A linked replay would strand an unsent write. Only the original
+            # execution can claim it, and creating a child prevents resume.
+            if status == "retryable":
+                raise Conflict
             confirmed.setdefault(action, set()).add(destination)
         for write in writes:
             config = configs[write.connection_id, write.connection_revision]

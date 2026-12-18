@@ -6,9 +6,10 @@ from uuid import UUID, uuid4
 
 from httpx import AsyncClient
 from pydantic import SecretStr
-from workflow_helpers import CONNECTIONS, EXAMPLES, Sessions, setup_orders
+from workflow_helpers import CONNECTIONS, ERP, EXAMPLES, Sessions, setup_orders
 
 from integrateiq.connectors import postgres as pg
+from integrateiq.connectors import sftp
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure.local_broker import LocalBroker
 from integrateiq.modules.identity.seed import demo_id
@@ -16,6 +17,9 @@ from integrateiq.workers.__main__ import poll
 
 CONFIG = pg.PostgresConfig(
     protocol="postgresql", target="accounting", name="Ledger", secret_ref="ledger"
+)
+LOGISTICS = sftp.SftpConfig(
+    protocol="sftp", name="Logistics", target="shipments", secret_ref="logistics"
 )
 NORTH = demo_id("north")
 PASSWORD = "ledger-local-only"
@@ -52,3 +56,29 @@ async def submit(client: AsyncClient, url: str, event: dict[str, Any]) -> str:
     )
     assert response.status_code == 202, response.text
     return "/api/v1/executions/" + response.json()["execution_id"]
+
+
+async def stats(order_id: str) -> dict[str, int]:
+    async with AsyncClient(base_url=ERP, trust_env=False) as erp:
+        response = await erp.get(
+            "/stats/" + order_id,
+            headers={"X-Organization-ID": str(NORTH)},
+        )
+        assert response.status_code == 200
+        return response.json()
+
+
+async def register_logistics(client: AsyncClient) -> str:
+    created = await client.post(CONNECTIONS, json=LOGISTICS.model_dump())
+    assert created.status_code == 201, created.text
+    return created.json()["id"]
+
+
+async def setup_shipping(
+    client: AsyncClient, settings: Settings
+) -> tuple[str, dict[str, Any]]:
+    url, draft = await setup_accounting(client, settings)
+    step = json.loads((EXAMPLES / "shipment-step.json").read_text())
+    step["connection_id"] = await register_logistics(client)
+    draft["definition"]["steps"].append(step)
+    return url, draft

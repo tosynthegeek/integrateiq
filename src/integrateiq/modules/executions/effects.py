@@ -111,11 +111,17 @@ async def settle(
         if (
             attempt.kind != "write"
             or effect.status != "unresolved"
-            or attempt.error_code not in ("write_not_sent", "write_rejected")
+            or attempt.error_code
+            not in ("write_not_sent", "write_rejected", "write_access_denied")
         ):
             raise ValueError("Cannot release an uncertain or confirmed effect")
         # Only an explicitly unsent request can be attempted again.
         if run.status == "retry_wait" and attempt.error_code != "write_not_sent":
             raise ValueError("Retry requires proof of non-delivery")
-        effect.status = "retryable" if run.status == "retry_wait" else "rejected"
+        # A denied preflight leaves the reservation with this execution. Only
+        # an approved resume can dispatch it. Cancellation still closes it.
+        paused = run.status == "failed" and attempt.error_code == "write_access_denied"
+        effect.status = (
+            "retryable" if run.status == "retry_wait" or paused else "rejected"
+        )
         run.verification_key = None

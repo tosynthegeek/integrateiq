@@ -43,6 +43,7 @@ jobs:
       - run: uv run --locked pytest
         env:
           TEST_ACCOUNTING_SIMULATOR: "1"
+          TEST_ORDER_DEMO: "1"
           TEST_ERP_SIMULATOR: "1"
           TEST_PAYMENT_SIMULATOR: "1"
           TEST_DASHBOARD: "1"

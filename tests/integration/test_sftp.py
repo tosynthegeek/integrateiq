@@ -11,7 +11,14 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
-from partner_helpers import NORTH, setup_accounting, submit, tick
+from partner_helpers import (
+    LOGISTICS,
+    NORTH,
+    register_logistics,
+    setup_shipping,
+    submit,
+    tick,
+)
 from workflow_helpers import (
     CONNECTIONS,
     EXAMPLES,
@@ -28,9 +35,6 @@ from integrateiq.connectors.sftp import asyncssh
 from integrateiq.core.config import Settings
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
-CONFIG = sftp.SftpConfig(
-    protocol="sftp", name="Logistics", target="shipments", secret_ref="logistics"
-)
 ROW = shipments.Shipment(
     order_id="PO-001",
     customer_name="A & B",
@@ -70,21 +74,21 @@ async def partner(
         monkeypatch.setattr(sftp, "LOCAL_PORT", listener.get_port())
         app_settings.sftp_host = "127.0.0.1"
         app_settings.local_sftp_keys = keys.parent
-        yield sftp.Logistics(CONFIG, NORTH, app_settings)
+        yield sftp.Logistics(LOGISTICS, NORTH, app_settings)
 
 
 async def test_pins_and_tenant_isolation(
     client: AsyncClient, partner: sftp.Logistics, tmp_path: Path
 ) -> None:
     client.headers.update(headers())
-    created = await client.post(CONNECTIONS, json=CONFIG.model_dump())
+    created = await client.post(CONNECTIONS, json=LOGISTICS.model_dump())
     assert created.status_code == 201, created.text
     path = CONNECTIONS + "/" + created.json()["id"]
     assert (await client.post(path + "/test")).json()["healthy"]
     assert (await client.get(path, headers=headers("tay", "south"))).status_code == 404
     assert (
         await client.post(
-            CONNECTIONS, json=CONFIG.model_dump(), headers=headers("tay", "south")
+            CONNECTIONS, json=LOGISTICS.model_dump(), headers=headers("tay", "south")
         )
     ).status_code == 422
     keys = tmp_path / "keys" / str(NORTH)
@@ -171,18 +175,12 @@ async def test_different_valid_csv_in_staging_never_published(
     assert not list((tmp_path / "partner").iterdir())
 
 
-async def register(client: AsyncClient) -> str:
-    created = await client.post(CONNECTIONS, json=CONFIG.model_dump())
-    assert created.status_code == 201, created.text
-    return created.json()["id"]
-
-
 async def test_list_and_download_in_preview_and_worker(
     client: AsyncClient, partner: sftp.Logistics, sessions: Sessions
 ) -> None:
     await partner.upload(ROW)
     url, draft = await setup_draft(client)
-    connection = await register(client)
+    connection = await register_logistics(client)
     steps = draft["definition"]["steps"] = []
     for action, field in (("list", "prefix"), ("download", "order_id")):
         steps.append(
@@ -221,19 +219,16 @@ async def test_list_and_download_in_preview_and_worker(
     os.getenv("TEST_ACCOUNTING_SIMULATOR") != "1",
     reason="requires payment, ERP and accounting",
 )
-@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("fault", ["lost_reply", "changed", "denied_after_rename"])
 async def test_rename_requires_verified_content_before_reuse(
     client: AsyncClient,
     partner: sftp.Logistics,
     sessions: Sessions,
     tmp_path: Path,
-    changed: bool,
+    fault: str,
 ) -> None:
     settings = partner.settings
-    url, draft = await setup_accounting(client, settings)
-    step = json.loads((EXAMPLES / "shipment-step.json").read_text())
-    step["connection_id"] = await register(client)
-    draft["definition"]["steps"].append(step)
+    url, draft = await setup_shipping(client, settings)
     await save(client, url, draft)
     preview = json.loads((EXAMPLES / "order-preview.json").read_text())
     check = await client.post(url + "/dry-run", json=preview)
@@ -250,7 +245,9 @@ async def test_rename_requires_verified_content_before_reuse(
     ) -> None:
         await original(remote, source, destination)
         renamed.append(destination)
-        if changed:
+        if fault == "denied_after_rename":
+            raise asyncssh.SFTPPermissionDenied("Access revoked after rename")
+        if fault == "changed":
             path = tmp_path / "partner" / destination.lstrip("/")
             path.write_bytes(path.read_bytes().replace(b"A & B", b"C & D"))
             return
@@ -259,7 +256,7 @@ async def test_rename_requires_verified_content_before_reuse(
     with patch.object(asyncssh.SFTPClient, "rename", lose_response):
         await tick(sessions, settings, 5)
         history = await client.get(run)
-        if changed:
+        if fault == "changed":
             assert history.json()["status"] == "outcome_unknown", history.text
             assert history.json()["failure_code"] == "verification_mismatch"
             assert len(renamed) == 1

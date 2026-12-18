@@ -14,6 +14,48 @@ submits manual payment checks and shows execution and attempt history.
 The API supports audited cancellation, same-version resume and linked replay.
 Production identity integration is planned for a later phase.
 
+## Run the signed order demo
+
+From the repository root, use Docker Compose and uv to run either scenario.
+The [image build](#run-with-docker-compose) includes Microsoft's ODBC driver.
+
+```sh
+sh scripts/order-demo.sh happy
+sh scripts/order-demo.sh sftp-denied
+```
+
+Both commands start the local databases and partner simulators. The demo
+uses the same integration test as CI. It runs FastAPI in process and drives
+the worker one delivery at a time against a disposable PostgreSQL database.
+It seeds North Store, registers the four connections and publishes a webhook
+workflow assembled from the [order draft](examples/order-workflow.json),
+[ledger step](examples/accounting-step.json) and
+[shipment step](examples/shipment-step.json). No running API, worker,
+Azure account or personal credentials are required.
+
+Each run assigns fresh IDs to the [order event](examples/order-completed.json)
+and signs its exact bytes using a temporary webhook secret. The demo checks
+that a modified body fails authentication and a duplicate delivery returns
+the first execution. It then checks the timeline and partner results in order.
+
+1. REST confirms the seeded payment of USD 125.00.
+2. SOAP creates one purchase order.
+3. External PostgreSQL records one ledger entry with the ERP reference.
+4. SFTP publishes one CSV with both references. The downloaded bytes must
+   match the stored SHA-256 digest.
+
+In `sftp-denied`, the simulator denies the first file metadata request for
+an order ID of the form `HOLD-` followed by 32 lowercase hexadecimal digits.
+This happens before publication. The demo checks that the run stops, no file
+is present and the operator can review the remaining work. It simulates admin
+approval for `deliver_shipment` alone, resumes the same execution and checks
+that the first three steps and their call counts stay unchanged.
+
+The test removes its platform database and temporary copy of the demo SSH
+credentials on exit. The partner containers and their synthetic records remain
+in Compose. Rerun either command for a fresh order. Results appear in the
+terminal and are isolated from the dashboard database.
+
 ## Run with Docker Compose
 
 The API image includes Microsoft ODBC Driver 18 for the future SQL Server
@@ -770,6 +812,7 @@ formatting. The logical destination ID must stay stable across revisions.
 | First reservation | Commit the intent and attempt before sending. Release database locks before the partner call. |
 | Previously confirmed result | Reuse its reference without sending again. |
 | Proven unsent request | Schedule a bounded retry on the original execution with the same key. A separate event cannot bypass its backoff. |
+| SFTP access denied before rename | Stop with `write_access_denied` if attempts remain. Restore access and authorize resume on the original execution. A separate event or linked replay cannot take over the reservation. |
 | Definitive refusal or exhausted write budget | Stop further sends for that reservation. |
 | Lost response or expired write lease | Dispatch verification only. A matching business key, content and nonempty destination reference establish success. |
 | Missing, conflicting or inconclusive evidence | Stop with `outcome_unknown` and block downstream work. An interrupted verification also stops for review. |
@@ -869,12 +912,12 @@ exercise migrations and constraints, then remove that database. They ignore
 the application's `DATABASE_URL`. Run `uv run --locked pytest -m "not integration"`
 for the checks that work without Docker.
 
-The SFTP tests use disposable keys and a loopback server. To also exercise
-the complete manual order workflow with the other three simulators, run
+The standalone SFTP tests use disposable keys and a loopback server. To also
+exercise manual workflows and both signed order scenarios, run
 
 ```sh
-docker compose up -d --build --wait payment-rest erp-soap external-postgres
-TEST_ACCOUNTING_SIMULATOR=1 TEST_PAYMENT_SIMULATOR=1 TEST_ERP_SIMULATOR=1 uv run --locked pytest
+docker compose up -d --build --wait payment-rest erp-soap external-postgres logistics-sftp
+TEST_ORDER_DEMO=1 TEST_ACCOUNTING_SIMULATOR=1 TEST_PAYMENT_SIMULATOR=1 TEST_ERP_SIMULATOR=1 uv run --locked pytest
 ```
 
 ### Frontend and browser checks

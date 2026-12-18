@@ -2,6 +2,8 @@
 
 import asyncio
 import os
+import re
+from collections.abc import Awaitable
 from pathlib import Path
 
 from integrateiq.connectors.sftp import asyncssh
@@ -31,6 +33,25 @@ class Partner(asyncssh.SSHServer):
 
 
 class Files(asyncssh.SFTPServer):
+    def lstat(
+        self, path: bytes
+    ) -> (
+        os.stat_result
+        | asyncssh.SFTPAttrs
+        | Awaitable[os.stat_result | asyncssh.SFTPAttrs]
+    ):
+        # The demo reserves this prefix for a single denied preflight per order.
+        # Keep markers outside the SFTP root so a reconnect cannot reset a fault.
+        match = re.fullmatch(rb"/shipment-HOLD-([0-9a-f]{32})\.csv", path)
+        if match:
+            try:
+                (STORAGE / ("held-" + match[1].decode("ascii"))).touch(exist_ok=False)
+            except FileExistsError:
+                pass
+            else:
+                raise asyncssh.SFTPPermissionDenied("Shipment directory on hold")
+        return super().lstat(path)
+
     def symlink(self, oldpath: bytes, newpath: bytes) -> None:
         raise asyncssh.SFTPPermissionDenied("No symlinks")
 

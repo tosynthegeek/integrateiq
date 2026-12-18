@@ -7,9 +7,9 @@ from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
+from partner_helpers import stats
 from workflow_helpers import (
     CONNECTIONS,
-    ERP,
     EXAMPLES,
     FIRST,
     ROOT,
@@ -52,16 +52,6 @@ async def submit(client: AsyncClient, url: str, event: dict[str, Any]) -> str:
 async def tick(sessions: Sessions, settings: Settings, count: int = 1) -> None:
     for _ in range(count):
         await poll(sessions, LocalBroker(sessions), settings, once=True)
-
-
-async def stats(order_id: str) -> dict[str, int]:
-    async with AsyncClient(base_url=ERP, trust_env=False) as erp:
-        response = await erp.get(
-            "/stats/" + order_id,
-            headers={"X-Organization-ID": headers()["X-Organization-ID"]},
-        )
-        assert response.status_code == 200
-        return response.json()
 
 
 async def test_preview_and_protocol_pins(

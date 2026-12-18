@@ -38,6 +38,8 @@ class Destination:
             return _proof(await self.client.upload(self.entry))
         except sftp.NotPublished:
             raise writes.NotSent from None
+        except sftp.AccessDenied:
+            raise writes.AccessDenied from None
         except sftp.Conflict, shipments.InvalidShipment, TargetDenied:
             raise writes.Rejected from None
 
@@ -46,7 +48,7 @@ class Destination:
     ) -> writes.Receipt | None:
         try:
             record = await self.client.download(shipments.Key(order_id=business_key))
-        except shipments.InvalidShipment, TargetDenied:
+        except shipments.InvalidShipment, TargetDenied, sftp.AccessDenied:
             return None
         return _proof(record) if record else None
 
@@ -112,7 +114,7 @@ async def execute(
         return Result(success, step=replace(evidence, output=output))
     except MappingError as error:
         return Result(Outcome.FAILED, error_code=error.code, step=evidence)
-    except MissingConnection, TargetDenied, ValidationError:
+    except MissingConnection, TargetDenied, ValidationError, sftp.AccessDenied:
         return Result(
             Outcome.FAILED, error_code="connection_unavailable", step=evidence
         )

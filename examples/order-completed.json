@@ -1,0 +1,11 @@
+{
+  "id": "evt-PO-001",
+  "type": "order.completed",
+  "data": {
+    "order_id": "PO-001",
+    "customer": {"name": "A & B"},
+    "payment_id": "pay-001",
+    "total_minor": 12500,
+    "currency": "USD"
+  }
+}

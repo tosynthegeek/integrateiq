@@ -55,6 +55,10 @@ class NotPublished(OSError):
     """The final rename has not been attempted."""
 
 
+class AccessDenied(Exception):
+    """The authenticated server refused file access before publication."""
+
+
 class Conflict(Exception):
     """A different file already occupies the requested destination."""
 
@@ -133,6 +137,8 @@ class Logistics:
             asyncssh.KeyImportError,
         ):
             raise TargetDenied from None
+        except asyncssh.SFTPPermissionDenied:
+            raise AccessDenied from None
         except asyncssh.Error, OSError:
             raise OSError("SFTP transfer unavailable") from None
 
@@ -141,6 +147,8 @@ class Logistics:
             async with self._session() as client:
                 if not await client.isdir("/"):
                     raise TargetDenied
+        except AccessDenied:
+            raise TargetDenied from None
         except OSError:
             return ProbeResult(healthy=False, reason="unreachable")
         return ProbeResult(healthy=True, reason="ok")
@@ -199,7 +207,7 @@ class Logistics:
                     if created:
                         with suppress(asyncssh.Error, OSError):
                             await asyncio.wait_for(client.remove(temporary), 1)
-        except InvalidShipment:
+        except InvalidShipment, AccessDenied:
             if publishing:
                 raise OSError("Unconfirmed shipment") from None
             raise

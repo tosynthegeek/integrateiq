@@ -27,6 +27,10 @@ class NotSent(Exception):
     """The connector can prove that no request was transmitted."""
 
 
+class AccessDenied(Exception):
+    """The write was never issued and access must be restored before resume."""
+
+
 class Rejected(Exception):
     """The destination definitively refused the operation without applying it."""
 
@@ -106,6 +110,14 @@ async def execute(
                 return Result(
                     Outcome.RETRY_SAFE, error_code="write_not_sent", step=step
                 )
+        except AccessDenied:
+            if kind == "write":
+                code = (
+                    "write_access_denied"
+                    if number < policy.max_attempts
+                    else "write_rejected"
+                )
+                return Result(Outcome.FAILED, error_code=code, step=step)
         except Rejected:
             step = replace(step, http_status=destination.http_status)
             if kind == "write":
