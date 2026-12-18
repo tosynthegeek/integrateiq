@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 MAX_BODY_BYTES = 1024 * 1024
+INLINE_LIMIT = 64 * 1024
 KEY_PATTERN = r"^[A-Za-z0-9_.:-]{1,128}$"
 
 

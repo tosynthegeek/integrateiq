@@ -22,6 +22,7 @@ from integrateiq.modules.executions.models import (
 )
 from integrateiq.modules.executions.snapshot import load_event
 from integrateiq.modules.mapping.contracts import validate_record
+from integrateiq.modules.triggers.scheduling import blocks_recovery
 from integrateiq.modules.workflows.models import WorkflowVersion
 from integrateiq.modules.workflows.schemas import (
     Definition,
@@ -224,6 +225,8 @@ async def review(
         TriggerEvent, (tenant, source.trigger_event_id), with_for_update=lock
     )
     if receipt is None:
+        raise Conflict
+    if await blocks_recovery(session, source, lock=lock):
         raise Conflict
     family = select(Execution.id).where(
         Execution.organization_id == tenant,

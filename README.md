@@ -5,7 +5,8 @@ The current increment provides a FastAPI application, PostgreSQL storage,
 local authentication, organization-scoped permissions, an audit trail,
 versioned REST, SOAP, PostgreSQL and SFTP connections, declarative mappings, drafts
 with fixture previews and immutable publication, and durable submission
-through manual requests and signed webhooks. A separate worker publishes
+through manual requests, signed webhooks and recurring UTC schedules.
+A separate worker publishes
 pending work to the local PostgreSQL queue or Azure Service Bus, verifies
 payments, creates ERP purchase orders, records them in a separate accounting
 database and delivers shipment files over SFTP. It checks uncertain writes
@@ -327,9 +328,10 @@ with `limit` and `before` (version number).
 A workflow can read payments and look up or create ERP purchase orders.
 For previews, supply a fixture keyed by step ID for each read that runs.
 The preview validates the mapped order and builds its XML offline. Omit
-fixtures for writes and skipped steps. The trigger can be `{"type":"manual"}` or
-`{"type":"webhook","event_type":"order.completed"}`. Publication saves
-configuration only.
+fixtures for writes and skipped steps. Choose `{"type":"manual"}`,
+`{"type":"webhook","event_type":"order.completed"}` or a
+[UTC schedule](#schedule-a-workflow). Publication configures the trigger.
+The worker handles execution separately.
 
 ## Create a purchase order through SOAP
 
@@ -631,6 +633,59 @@ print(response.status_code, response.json())
   storage by default. A failed commit can leave an unreferenced file.
   Automatic cleanup is pending because a lost commit response can also
   mean the transaction succeeded.
+
+## Schedule a workflow
+
+Apply migration `0011` before running the updated API, scheduler or worker.
+Each workflow has one trigger. To try a recurring read, follow the
+[publication walkthrough](#save-preview-and-publish-a-workflow) with a new
+payment workflow. Replace `definition.trigger` with the contents of
+[payment-schedule.json](examples/payment-schedule.json). Save, preview
+using the matching payment fixture and publish.
+
+The first payment check is due 60 seconds after publication. Start the
+[worker](#run-the-worker) and run the scheduler in a separate terminal.
+
+```sh
+docker compose run --rm worker python -m integrateiq.workers.scheduler
+```
+
+For host Python, use `uv run --locked python -m integrateiq.workers.scheduler`.
+Add `--once` to either command for one batch. Continuous mode checks every
+five seconds when idle and immediately checks again after a full batch.
+The local command talks directly to PostgreSQL. Azure timer integration is
+planned separately.
+
+Use `GET /api/v1/workflows/{id}/schedule` with the usual tenant headers to see
+the pinned version, next due time, last due time and decision. The endpoint
+omits the input. A paused timer has a null `next_due_at`. Use
+`GET /api/v1/executions?workflow_id={id}` to inspect the resulting runs.
+The dashboard shows scheduled runs in history. Its manual form excludes them.
+
+### Schedule rules
+
+| Field | Behavior |
+| --- | --- |
+| `timezone` | Only `UTC` is supported. PostgreSQL provides the clock. |
+| `interval_seconds` | Integer from 60 to 31,536,000. Each due time follows the original interval even if processing starts late. |
+| `cron` | Use instead of an interval. Five numeric fields specify minute, hour, day of month, month and weekday. For example, `0 9 * * 1-5` runs weekdays at 09:00 UTC. |
+| `event` | Static JSON object, up to 64 KiB, validated against each step's source schema. It is saved with the workflow version. Keep credentials out of it. |
+| `missed_run_policy` | When two or more occurrences are due, `latest` (default) enqueues only the most recent one. `skip` discards the entire backlog. A single due occurrence runs under either policy. |
+| `overlap_policy` | By default `forbid` skips the current occurrence if the workflow has a pending, running, retrying or unresolved execution. This also guards resume and replay. Use `allow` only for independent runs. |
+| `enabled` | Defaults to true. Publish false to pause future dispatch. Previously accepted runs retain their pinned versions. |
+
+Changing the interval or cron expression, or re-enabling a timer, calculates
+a new first due time from publication. Other edits preserve the next due time.
+Publishing a different trigger removes the timer. Downgrading to `0010` is
+blocked while schedule drafts, versions, timers or receipts exist.
+
+Each tick locks up to 25 due workflows and skips locked rows. The workflow ID
+serves as the stable schedule ID. Within the organization, the schedule ID and
+UTC due time identify a unique occurrence. PostgreSQL commits the receipt,
+execution, outbox entry and next due time together. A failed transaction
+leaves the batch due. Timer decisions are `dispatched`, `coalesced`, `missed`
+or `overlap`. Only the latest decision is retained on the timer. Advancing
+the timer makes no claim about processed data or synchronization checkpoints.
 
 ## Run the worker
 

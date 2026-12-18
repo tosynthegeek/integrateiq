@@ -35,7 +35,8 @@ class TriggerEvent(Base):
         ),
         CheckConstraint(
             "(kind = 'manual' AND actor_id IS NOT NULL AND event_type IS NULL) OR "
-            "(kind = 'webhook' AND actor_id IS NULL AND event_type IS NOT NULL)",
+            "(kind = 'webhook' AND actor_id IS NULL AND event_type IS NOT NULL) OR "
+            "(kind = 'schedule' AND actor_id IS NULL AND event_type IS NULL)",
             name="ck_trigger_source",
         ),
         CheckConstraint(
@@ -144,6 +145,14 @@ class Execution(Base):
             name="fk_execution_verification",
         ),
         Index("ix_execution_history", "organization_id", "created_at", "id"),
+        Index(
+            "ix_execution_unfinished",
+            "organization_id",
+            "workflow_id",
+            postgresql_where=text(
+                "status IN ('pending', 'running', 'retry_wait', 'outcome_unknown')"
+            ),
+        ),
         CheckConstraint(
             "status IN ('pending', 'running', 'retry_wait', 'succeeded', "
             "'failed', 'outcome_unknown', 'cancelled')",

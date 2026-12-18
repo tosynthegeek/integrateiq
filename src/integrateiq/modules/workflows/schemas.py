@@ -6,7 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from integrateiq.connectors import order_xml, postgres, sftp, shipments
 from integrateiq.connectors.soap import Order, OrderId, OrderReceipt
+from integrateiq.modules.mapping.contracts import validate_record
 from integrateiq.modules.mapping.rules import MappingPlan, Rule, StepRules
+from integrateiq.modules.triggers.timing import ScheduleTrigger
 
 
 class Manual(Rule):
@@ -118,8 +120,17 @@ class WorkflowStep(StepRules):
 
 
 class Definition(MappingPlan[WorkflowStep]):
-    trigger: Manual | Webhook = Field(discriminator="type")
+    trigger: Manual | Webhook | ScheduleTrigger = Field(discriminator="type")
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
+
+    @model_validator(mode="after")
+    def validate_schedule_input(self) -> Self:
+        if isinstance(self.trigger, ScheduleTrigger):
+            for step in self.steps:
+                validate_record(
+                    self.trigger.event, step.mapping.source_schema, "source"
+                )
+        return self
 
     @model_validator(mode="after")
     def validate_write_dependencies(self) -> Self:
@@ -221,11 +232,20 @@ class Detail(Summary):
     draft: Definition | None
 
 
+class ScheduleStatus(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    workflow_id: UUID
+    workflow_version: int
+    next_due_at: datetime | None
+    last_due_at: datetime | None
+    last_decision: Literal["dispatched", "coalesced", "missed", "overlap"] | None
+
+
 class PublishedSummary(BaseModel):
     id: UUID
     name: str
     version: int
-    trigger: Literal["manual", "webhook"]
+    trigger: Literal["manual", "webhook", "schedule"]
     payment_only: bool
 
 

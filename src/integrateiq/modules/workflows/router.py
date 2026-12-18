@@ -11,6 +11,7 @@ from integrateiq.modules.connections.service import MissingConnection
 from integrateiq.modules.identity.auth import CurrentUser, Session, tenant_access
 from integrateiq.modules.identity.permissions import Permission
 from integrateiq.modules.mapping import MappingError
+from integrateiq.modules.triggers.models import Schedule
 from integrateiq.modules.workflows import service
 from integrateiq.modules.workflows.models import Workflow, WorkflowVersion
 from integrateiq.modules.workflows.schemas import (
@@ -23,6 +24,7 @@ from integrateiq.modules.workflows.schemas import (
     PublishedSummary,
     Revision,
     SaveDraft,
+    ScheduleStatus,
     Summary,
     VersionSummary,
 )
@@ -145,6 +147,18 @@ async def inspect_workflow(
     workflow_id: UUID, tenant: Tenant, session: Session
 ) -> Detail:
     return Detail.model_validate(await _load(session, tenant, workflow_id))
+
+
+@router.get("/{workflow_id}/schedule")
+async def schedule_status(
+    workflow_id: UUID,
+    tenant: Annotated[UUID, Depends(tenant_access(Permission.VIEW_OPERATIONS))],
+    session: Session,
+) -> ScheduleStatus:
+    timer = await session.get(Schedule, (tenant, workflow_id))
+    if timer is None:
+        raise HTTPException(404, "Schedule not found")
+    return ScheduleStatus.model_validate(timer)
 
 
 @router.put("/{workflow_id}/draft")

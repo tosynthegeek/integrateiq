@@ -9,7 +9,7 @@ export type Workflow = {
   name: string;
   version: number;
   payment_only: boolean;
-  trigger: "manual" | "webhook";
+  trigger: "manual" | "webhook" | "schedule";
 };
 export type Run = {
   id: string;

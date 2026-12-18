@@ -10,6 +10,7 @@ from integrateiq.modules.audit import models as audit_models  # noqa: F401
 from integrateiq.modules.connections import models as connection_models  # noqa: F401
 from integrateiq.modules.executions import models as execution_models  # noqa: F401
 from integrateiq.modules.identity import models as identity_models  # noqa: F401
+from integrateiq.modules.triggers import models as trigger_models  # noqa: F401
 from integrateiq.modules.workflows import models as workflow_models  # noqa: F401
 
 

@@ -16,11 +16,9 @@ from integrateiq.modules.executions.models import Execution, TriggerEvent
 from integrateiq.modules.executions.service import dispatch
 from integrateiq.modules.identity.models import Organization
 from integrateiq.modules.mapping.contracts import MappingError, validate_record
-from integrateiq.modules.triggers.inputs import encode
+from integrateiq.modules.triggers.inputs import INLINE_LIMIT, encode
 from integrateiq.modules.workflows.models import Workflow, WorkflowVersion
 from integrateiq.modules.workflows.schemas import Definition, Webhook
-
-INLINE_LIMIT = 64 * 1024
 
 
 class WorkflowUnavailable(Exception):
@@ -42,9 +40,12 @@ class Submission:
     endpoint_id: UUID | None = None
     event_type: str | None = None
     expected_version: int | None = None
+    scheduled: bool = False
 
     @property
     def kind(self) -> str:
+        if self.scheduled:
+            return "schedule"
         return "webhook" if self.endpoint_id else "manual"
 
 
@@ -77,7 +78,7 @@ async def accept(
     session: AsyncSession, settings: Settings, request: Submission
 ) -> Execution:
     tenant = request.tenant
-    if request.endpoint_id:
+    if request.kind != "manual":
         # Manual access already locks the caller's active membership and tenant.
         organization = await session.get(
             Organization, tenant, with_for_update={"read": True}

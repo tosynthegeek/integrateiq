@@ -10,6 +10,7 @@ from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
 from integrateiq.modules.connections.service import validate_revisions
 from integrateiq.modules.mapping import MappingError
+from integrateiq.modules.triggers.scheduling import sync_publication
 from integrateiq.modules.workflows.accounting import prepare_ledger, verify_ledger
 from integrateiq.modules.workflows.models import Workflow, WorkflowVersion
 from integrateiq.modules.workflows.orders import prepare_order, verify_lookup
@@ -100,6 +101,7 @@ async def publish(
 ) -> WorkflowVersion:
     # The caller holds the workflow row lock. Repeating the same publication
     # returns its original version and does not create another audit entry.
+    latest = None
     if workflow.published_version:
         latest = await session.get(
             WorkflowVersion,
@@ -126,6 +128,9 @@ async def publish(
         "published_version",
     )
     await session.flush()
+    await sync_publication(
+        session, version, latest.definition["trigger"] if latest else None
+    )
     return version
 
 

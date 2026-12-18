@@ -1,0 +1,8 @@
+{
+  "type": "schedule",
+  "timezone": "UTC",
+  "interval_seconds": 60,
+  "missed_run_policy": "latest",
+  "overlap_policy": "forbid",
+  "event": {"payment_id": "pay-001", "total_minor": 12500, "currency": "USD"}
+}
