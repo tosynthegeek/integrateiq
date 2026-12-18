@@ -611,3 +611,15 @@ dialog .actions {
     grid-row: auto;
   }
 }
+
+.recovery {
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.recovery > * + * {
+  margin-top: 12px;
+}
+.recovery textarea {
+  width: 100%;
+  min-height: 6em;
+}

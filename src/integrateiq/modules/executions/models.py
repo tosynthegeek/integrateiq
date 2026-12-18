@@ -34,7 +34,8 @@ class TriggerEvent(Base):
             name="fk_trigger_actor",
         ),
         CheckConstraint(
-            "(kind = 'manual' AND actor_id IS NOT NULL AND event_type IS NULL) OR "
+            "(kind IN ('manual','repair') AND actor_id IS NOT NULL "
+            "AND event_type IS NULL) OR "
             "(kind = 'webhook' AND actor_id IS NULL AND event_type IS NOT NULL) OR "
             "(kind = 'schedule' AND actor_id IS NULL AND event_type IS NULL)",
             name="ck_trigger_source",

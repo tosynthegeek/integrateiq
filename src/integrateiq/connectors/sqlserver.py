@@ -47,7 +47,13 @@ class _Keys:
     ids: list[str]
 
 
-type _Request = CustomerKey | list[Customer] | _Keys | None
+@dataclass(frozen=True)
+class _Repair:
+    customer: Customer
+    observed_digest: str | None
+
+
+type _Request = _Repair | CustomerKey | list[Customer] | _Keys | None
 
 
 # Acquire range locks before inserting missing keys. Verify every result in
@@ -159,6 +165,10 @@ class Reporting:
             raise Refused
         await self._run(rows)
 
+    async def repair(self, customer: Customer, observed_digest: str | None) -> None:
+        """Compare under a key-range lock, then verify the single replacement."""
+        await self._run(_Repair(customer, observed_digest))
+
     async def _run(self, request: _Request) -> list[Customer]:
         password = validate_target(self.config, self.tenant, self.settings)
         timeout = self.config.timeout_seconds
@@ -197,6 +207,51 @@ class Reporting:
                     return []
                 if isinstance(request, CustomerKey):
                     cur.execute(_LOOKUP, org, request.partition, request.customer_id)
+                elif isinstance(request, _Repair):
+                    row = request.customer
+                    params = (org, row.partition, row.customer_id)
+                    cur.execute(
+                        "SELECT updated_at,name FROM dbo.customers "
+                        "WITH (UPDLOCK,HOLDLOCK) "
+                        "WHERE organization_id=? AND partition_id=? AND customer_id=?",
+                        *params,
+                    )
+                    records = cur.fetchmany(2)
+                    if len(records) > 1:
+                        raise Refused
+                    if records:
+                        stamp, name = records[0]
+                        current = row.model_copy(
+                            update={"name": name, "updated_at": stamp}
+                        )
+                        if current == row:
+                            return [row]
+                        if (
+                            stamp > row.updated_at
+                            or current.digest != request.observed_digest
+                        ):
+                            raise Refused
+                        cur.execute(
+                            "UPDATE dbo.customers SET updated_at=?,name=? "
+                            "WHERE organization_id=? AND partition_id=? "
+                            "AND customer_id=?",
+                            row.updated_at,
+                            row.name,
+                            *params,
+                        )
+                    elif request.observed_digest is None:
+                        cur.execute(
+                            "INSERT INTO dbo.customers "
+                            "(organization_id,partition_id,customer_id,"
+                            "updated_at,name) "
+                            "VALUES (?,?,?,?,?)",
+                            *params,
+                            row.updated_at,
+                            row.name,
+                        )
+                    else:
+                        raise Refused
+                    cur.execute(_LOOKUP, *params)
                 elif isinstance(request, _Keys):
                     cur.execute(
                         _OBSERVE, org, request.partition, json.dumps(request.ids)
@@ -214,6 +269,10 @@ class Reporting:
                     Customer(partition=p, customer_id=k, updated_at=t, name=n)
                     for p, k, t, n in cur.fetchall()
                 ]
+                if isinstance(request, _Repair):
+                    if result != [request.customer]:
+                        raise Refused
+                    request = [request.customer]
                 if isinstance(request, list):
                     _verify(request, result)
                     if monotonic() >= deadline:

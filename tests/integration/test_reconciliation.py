@@ -15,7 +15,7 @@ from alembic.config import Config
 from httpx import AsyncClient
 from partner_helpers import CONFIG, NORTH, database, setup_shipping, submit, tick
 from pydantic import SecretStr
-from sqlalchemy import delete, func, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import DBAPIError
 from workflow_helpers import (
     CONNECTIONS,
@@ -27,8 +27,10 @@ from workflow_helpers import (
     setup_draft,
 )
 
-from integrateiq.connectors import batch, report_source, sftp, sqlserver
+from integrateiq.connectors import batch, report_source, sftp, shipments, sqlserver
 from integrateiq.core.config import Settings
+from integrateiq.modules.audit.models import AuditEvent
+from integrateiq.modules.executions.repairs import FileRepair
 from integrateiq.modules.reconciliation import queue, service
 from integrateiq.modules.reconciliation.checks import Page
 from integrateiq.modules.reconciliation.compare import Difference
@@ -246,6 +248,7 @@ async def test_multipage_findings_and_unavailable_target(
         write.assert_not_called()
     result = await client.get(url)
     assert "Private" not in result.text and "private failure" not in result.text
+    assert "source_digest" not in result.text and "observed_digest" not in result.text
     data = result.json()
     assert (
         data["status"] == "completed" and data["discrepancies"] == data["checked"] == 3
@@ -382,3 +385,125 @@ async def test_confirmed_delivery_drift(
             if expected == "missing":
                 assert not path.exists()
         write.assert_not_called()
+
+    proposals = "/api/v1/proposals"
+
+    async def proposal(kind: str) -> dict[str, Any]:
+        incidents = (await client.get("/api/v1/incidents")).json()
+        item = next(row for row in incidents if row["code"] == kind)
+        return {
+            "incident_id": item["id"],
+            "occurrence": item["occurrence_count"],
+            "expected_revision": item["revision"],
+        }
+
+    for kind in ("mismatch", "missing", "unverifiable"):
+        # Even an otherwise repairable observation expires on a newer scan.
+        assert (
+            await client.post(proposals, json=await proposal(kind))
+        ).status_code == 409
+    path.unlink()
+    await start(client, rule, "restore")
+    assert await queue.process(sessions, settings)
+    body = await proposal("missing")
+    result = await client.post(proposals, json=body, headers=headers("sam"))
+    assert result.status_code == 201, result.text
+    route = proposals + "/" + result.json()["id"]
+    assert (await client.post(route + "/approve", json=FIRST)).status_code == 200
+    assert not path.exists()
+    accepted = await client.post(route + "/apply", json={"expected_revision": 2})
+    assert accepted.status_code == 202, accepted.text
+    assert not path.exists()
+    upload = sftp.Logistics.upload
+
+    async def drop_reply(target: sftp.Logistics, record: shipments.Shipment) -> None:
+        await upload(target, record)
+        raise OSError("lost reply")
+
+    with patch.object(sftp.Logistics, "upload", drop_reply):
+        await tick(sessions, settings, 1)
+    history = "/api/v1/executions/" + accepted.json()["execution_id"]
+    detail = (await client.get(history)).json()
+    assert detail["status"] == "succeeded" and detail["trigger"] == "repair", detail
+    assert len(detail["steps"]) == 1 and path.read_bytes() == original
+    assert (
+        await client.get(history + "/replay-preview?mode=replay&target_version=1")
+    ).status_code == 409
+    verified = await start(client, rule, "verify-restore")
+    assert await queue.process(sessions, settings)
+    assert (await client.get(verified)).json()["discrepancies"] == 0
+    file = shipments.decode(original, shipments.Key(order_id=event["order_id"]))
+    path.unlink()
+    assert not await FileRepair(partner, file).restore(2)
+    assert not path.exists()
+
+
+async def test_repair_revision_audit_and_source_drift(
+    client: AsyncClient,
+    reports: dict[str, Any],
+    sessions: Sessions,
+    app_settings: Settings,
+) -> None:
+    rule = await create(client, reports)
+    await start(client, rule)
+    row = customer("a")
+    async with sessions.begin() as db:
+        owner = await queue.claim(db, app_settings)
+        assert owner
+    async with sessions.begin() as db:
+        change = Difference(
+            "a", "missing", {"source_digest": row.digest, "expected_at": 100}
+        )
+        assert await queue.finish(db, owner, Page(1, [change]))
+    [incident] = (await client.get("/api/v1/incidents")).json()
+    root = "/api/v1/proposals"
+    body = {"incident_id": incident["id"], "occurrence": 1, **FIRST}
+    assert (
+        await client.post(root, json=body, headers=headers("alex", "south"))
+    ).status_code == 403
+    assert (
+        await client.post(root, json=body, headers=headers("tay", "south"))
+    ).status_code == 404
+    created = await client.post(root, json=body, headers=headers("sam"))
+    assert created.status_code == 201
+    path = root + "/" + created.json()["id"]
+    assert (await client.post(path + "/approve", json=FIRST)).status_code == 200
+    assert (
+        await client.post(
+            "/api/v1/incidents/" + incident["id"] + "/acknowledge", json=FIRST
+        )
+    ).status_code == 200
+    second = {"expected_revision": 2}
+    assert (await client.post(path + "/apply", json=second)).status_code == 409
+    created = await client.post(root, json={**body, **second}, headers=headers("sam"))
+    path = root + "/" + created.json()["id"]
+    assert (await client.post(path + "/approve", json=FIRST)).status_code == 200
+    applied = await client.post(path + "/apply", json=second)
+    assert applied.status_code == 202, applied.text
+    listing = await client.get(
+        root, params={"incident_id": incident["id"], "occurrence": 1}
+    )
+    assert [p["revision"] for p in listing.json()] == [3, 2]
+    async with sessions() as db:
+        actions = await db.scalars(
+            select(AuditEvent.action).filter_by(
+                organization_id=NORTH, entity_id=UUID(created.json()["id"])
+            )
+        )
+        assert sorted(actions) == [
+            "proposal.applied",
+            "proposal.approved",
+            "proposal.requested",
+        ]
+    with (
+        patch.object(
+            report_source,
+            "lookup",
+            return_value=row.model_copy(update={"name": "Drift"}),
+        ),
+        patch.object(sqlserver.Reporting, "repair") as write,
+    ):
+        await tick(sessions, app_settings, 1)
+        write.assert_not_called()
+    execution = await client.get("/api/v1/executions/" + applied.json()["execution_id"])
+    assert execution.json()["failure_code"] == "repair_rejected"

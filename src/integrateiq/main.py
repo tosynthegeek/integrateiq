@@ -11,6 +11,7 @@ from integrateiq.infrastructure.database import create_engine, is_ready
 from integrateiq.modules.connections.router import router as connections_router
 from integrateiq.modules.executions.router import router as executions_router
 from integrateiq.modules.identity.router import router as identity_router
+from integrateiq.modules.incidents.approval import router as proposals_router
 from integrateiq.modules.incidents.router import router as incidents_router
 from integrateiq.modules.reconciliation.router import router as reconciliation_router
 from integrateiq.modules.triggers.router import router as triggers_router
@@ -40,6 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(executions_router)
     app.include_router(reconciliation_router)
     app.include_router(incidents_router)
+    app.include_router(proposals_router)
 
     @app.get("/health/live", tags=["health"])
     async def liveness() -> dict[str, str]:

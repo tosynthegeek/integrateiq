@@ -1,4 +1,5 @@
 import json
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -148,13 +149,19 @@ async def publish(
     return version
 
 
-def preview(definition: Definition, request: DryRun) -> list[PreviewStep]:
+def preview(
+    definition: Definition,
+    request: DryRun,
+    *,
+    completed: dict[str, dict[str, Any]] | None = None,
+) -> list[PreviewStep]:
     """Use only the caller's event and step fixtures. No session or transport."""
-    if request.fixtures.keys() - {step.id for step in definition.steps}:
+    outputs = dict(completed or {})
+    remaining = definition.steps[len(outputs) :]
+    if request.fixtures.keys() - {step.id for step in remaining}:
         raise MappingError("unknown_fixture")
-    outputs = {}
     results: list[PreviewStep] = []
-    for step in definition.steps:
+    for step in remaining:
         fixture = request.fixtures.get(step.id)
         if isinstance(step.operation, (BatchImport, CustomerPut, ReportLookup)):
             if step.write_action and fixture is not None:

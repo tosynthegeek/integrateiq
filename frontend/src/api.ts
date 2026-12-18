@@ -73,6 +73,28 @@ type Metrics = {
   discrepancies: number;
   success_rate: number | null;
 };
+export type Proposal = {
+  id: string;
+  incident_revision: number;
+  revision: number;
+  kind: "repair" | "correction";
+  target_version: number;
+  plan: {
+    base_version: number;
+    carried: string[];
+    start_step: string;
+    writes: {
+      step_id: string;
+      action: string;
+      connection_id: string;
+      connection_revision: number;
+    }[];
+  };
+  requested_by: string;
+  approved_by: string | null;
+  applied_by: string | null;
+  execution_id: string | null;
+};
 export type IncidentAction = "acknowledge" | "resolve";
 
 export class ApiError extends Error {
@@ -99,6 +121,25 @@ export function client(token: string, tenant?: string) {
     return response.json();
   }
   return {
+    proposals: (id: string, number: number, signal: AbortSignal) =>
+      request<Proposal[]>(`proposals?incident_id=${id}&occurrence=${number}`, { signal }),
+    propose: (incident: Incident, number: number, fixtures: unknown) =>
+      request<Proposal>("proposals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          incident_id: incident.id,
+          occurrence: number,
+          expected_revision: incident.revision,
+          fixtures,
+        }),
+      }),
+    reviewProposal: (proposal: Proposal, action: "approve" | "apply") =>
+      request<Proposal>(`proposals/${proposal.id}/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_revision: proposal.revision }),
+      }),
     metrics: (signal: AbortSignal) => request<Metrics>("metrics/summary", { signal }),
     incidents: (status: string, after: string, signal: AbortSignal) => {
       const params = new URLSearchParams({ limit: "9" });

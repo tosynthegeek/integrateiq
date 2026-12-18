@@ -22,7 +22,8 @@ from integrateiq.modules.reconciliation.schemas import Definition
 # Never use partner messages, arbitrary mapping paths or exception text as labels.
 _CODES = frozenset(
     """
-    permanent organization_disabled deadline_exceeded retries_exhausted
+    permanent repair_rejected repair_unavailable
+    organization_disabled deadline_exceeded retries_exhausted
     verification_unavailable verification_interrupted verification_mismatch
     verification_inconclusive cancelled_during_verification write_unconfirmed
     write_rejected write_access_denied write_not_sent effect_conflict

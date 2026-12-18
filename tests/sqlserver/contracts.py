@@ -220,6 +220,56 @@ async def workflows(client: AsyncClient, settings: Settings) -> None:
     assert (await client.get(checkpoints + drift)).status_code == 404
     print("Two-page read-only PostgreSQL and SQL Server reconciliation passed")
 
+    proposals = "/api/v1/proposals"
+    incidents = (await client.get("/api/v1/incidents")).json()
+    for finding, expected, old in zip(
+        check["findings"],
+        [missing, late_row, wrong],
+        [None, stale, changed_name],
+        strict=True,
+    ):
+        incident = next(
+            r
+            for r in incidents
+            if r["category"] == "reconciliation" and r["code"] == finding["kind"]
+        )
+        request = await client.post(
+            proposals,
+            json={
+                "incident_id": incident["id"],
+                "occurrence": 1,
+                "expected_revision": incident["revision"],
+            },
+        )
+        assert request.status_code == 201, request.text
+        path = proposals + "/" + request.json()["id"]
+        approved = await client.post(path + "/approve", json={"expected_revision": 1})
+        assert approved.status_code == 200, approved.text
+        applied = await client.post(path + "/apply", json={"expected_revision": 2})
+        assert applied.status_code == 202, applied.text
+        assert await target.lookup(expected) == old
+        await run(settings, once=True)
+        execution = await client.get(
+            "/api/v1/executions/" + applied.json()["execution_id"]
+        )
+        assert execution.json()["status"] == "succeeded", execution.text
+        assert await target.lookup(expected) == expected
+        await target.repair(expected, None if old is None else old.digest)
+    assert (await client.get(checkpoints + drift)).status_code == 404
+    # An approved repair must not replace a changed target or a newer version.
+    for replacement, digest in [(changed_name, stale.digest), (stale, late_row.digest)]:
+        try:
+            await target.repair(replacement, digest)
+        except sqlserver.Refused:
+            pass
+        else:
+            raise AssertionError("Stale repair was accepted")
+    assert (
+        await target.lookup(wrong) == wrong
+        and await target.lookup(late_row) == late_row
+    )
+    print("Approved single-row repairs, redelivery and drift protection passed")
+
     disabled = await client.patch(
         connections + "/" + target_id, json={"expected_revision": 1, "enabled": False}
     )

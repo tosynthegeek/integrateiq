@@ -355,3 +355,102 @@ async def test_resume_only_failed_lookup_and_replay_reuses_confirmed_order(
     ).status_code == 200
     command.update(target_version=2, request_id=str(uuid4()))
     assert (await client.post(run + "/replay", json=command)).status_code == 409
+
+
+@live
+async def test_corrected_version_keeps_paid_step_and_audits_approval(
+    client: AsyncClient, sessions: Sessions, app_settings: Settings
+) -> None:
+    url, draft = await setup_orders(client, app_settings)
+    payment, create = draft["definition"]["steps"]
+    field = create["mapping"]["fields"]["CustomerName"]
+    field["from"] = "event.customer.absent"
+    await publish(client, url, draft)
+    order_id = uuid4().hex
+    source = await submit(client, url, {**preview()["event"], "order_id": order_id})
+    await tick(sessions, app_settings, 2)
+    original = (await client.get(source)).json()
+    assert (
+        original["status"] == "failed" and original["steps"][0]["status"] == "succeeded"
+    )
+    [incident] = (await client.get("/api/v1/incidents")).json()
+    root = "/api/v1/proposals"
+    body = {"incident_id": incident["id"], "occurrence": 1, **FIRST}
+    assert (await client.post(root, json=body)).status_code == 409
+
+    async def publish_next(revision: int) -> None:
+        draft["expected_revision"] = revision - 1
+        await save(client, url, draft)
+        result = await client.post(
+            url + "/publish", json={"expected_revision": revision}
+        )
+        assert result.status_code == 200, result.text
+
+    # A changed, already verified prefix cannot be carried forward.
+    field["from"] = "event.customer.name"
+    assertions = payment.pop("assert")
+    await publish_next(2)
+    assert (await client.post(root, json=body)).status_code == 409
+    payment["assert"] = assertions
+    field["from"] = "event.customer.still_missing"
+    await publish_next(3)
+    assert (await client.post(root, json=body)).status_code == 409
+    field["from"] = "event.customer.name"
+    await publish_next(4)
+
+    async def request_plan() -> str:
+        result = await client.post(root, json=body, headers=headers("sam"))
+        assert result.status_code == 201, result.text
+        plan = result.json()["plan"]
+        assert plan["carried"] == [payment["id"]]
+        assert [item["step_id"] for item in plan["writes"]] == [create["id"]]
+        assert order_id not in result.text and "A & B" not in result.text
+        return root + "/" + result.json()["id"]
+
+    path = await request_plan()
+    second = {"expected_revision": 2}
+    assert (await client.post(path + "/apply", json=second)).status_code == 409
+    assert (
+        await client.post(path + "/approve", json=FIRST, headers=headers("sam"))
+    ).status_code == 403
+    assert (
+        await client.post(
+            path + "/approve", json=FIRST, headers=headers("tay", "south")
+        )
+    ).status_code == 404
+    assert (await client.post(path + "/approve", json=FIRST)).status_code == 200
+    draft["definition"]["retry_policy"] = {"max_attempts": 4}
+    await publish_next(5)
+    assert (await client.post(path + "/apply", json=second)).status_code == 409
+    path = await request_plan()
+    assert (await client.post(path + "/approve", json=FIRST)).status_code == 200
+    assert (await client.post(path + "/apply", json=FIRST)).status_code == 409
+    assert (
+        await client.post(path + "/apply", json=second, headers=headers("sam"))
+    ).status_code == 403
+    assert (
+        await client.post(
+            source + "/replay",
+            json={
+                "mode": "replay",
+                "expected_generation": original["generation"],
+                "target_version": 5,
+                "approved_writes": [create["id"]],
+                "request_id": str(uuid4()),
+            },
+        )
+    ).status_code == 409
+    results = await asyncio.gather(
+        *(client.post(path + "/apply", json=second) for _ in range(3))
+    )
+    assert sorted(r.status_code for r in results) == [202, 409, 409]
+    accepted = next(r.json() for r in results if r.status_code == 202)
+    assert accepted["approved_by"] == accepted["applied_by"] != accepted["requested_by"]
+    run = "/api/v1/executions/" + accepted["execution_id"]
+    assert (await client.get(run)).json()["status"] == "pending"
+    await tick(sessions, app_settings)
+    now = (await client.get(run)).json()
+    assert now["status"] == "succeeded" and now["workflow_version"] == 5
+    assert now["replay_of"] == original["id"] and now["steps"][0]["attempts"] == []
+    assert (await client.get(source)).json() == original
+    assert await stats(order_id) == {"orders": 1, "creates": 1, "lookups": 0}

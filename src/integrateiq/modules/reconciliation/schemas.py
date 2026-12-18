@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from integrateiq.connectors.batch import Identifier
 from integrateiq.modules.mapping.rules import Name, Rule
@@ -58,6 +58,15 @@ class FindingView(BaseModel):
     record_key: str
     kind: str
     evidence: dict[str, Any]
+
+    @field_serializer("evidence")
+    def evidence_view(self, evidence: dict[str, Any]) -> dict[str, Any]:
+        # Row fingerprints bind repairs internally and may encode guessable names.
+        return {
+            k: v
+            for k, v in evidence.items()
+            if k not in {"source_digest", "observed_digest"}
+        }
 
 
 class Detail(RunStatus):

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 
 async function signIn(page: Page, subject: string) {
@@ -124,4 +125,63 @@ test("a request error can be retried and loss of access hides previous results",
   await page.getByRole("button", { name: "Refresh" }).click();
   await expect(page.getByRole("alert")).toContainText("Access unavailable");
   await expect(page.locator("body")).not.toContainText("Order check");
+});
+
+test("an admin previews a corrected mapping and explicitly queues recovery", async ({
+  page,
+  request,
+}) => {
+  await signIn(page, "alex");
+  await page.getByLabel("Organization").selectOption({ label: "North Store" });
+  const headers = {
+    Authorization: "Bearer test-secret-alex",
+    "X-Organization-ID": await page.getByLabel("Organization").inputValue(),
+  };
+  const connection = await request.post("/api/v1/connections", {
+    headers,
+    data: { name: "Verify", base_url: "http://127.0.0.1:18080" },
+  });
+  const workflow = await request.post("/api/v1/workflows", {
+    headers,
+    data: { name: "Corrected check" },
+  });
+  const path = `/api/v1/workflows/${(await workflow.json()).id}`;
+  const draft = JSON.parse(readFileSync("../examples/payment-workflow.json", "utf8"));
+  const sample = JSON.parse(readFileSync("../examples/payment-preview.json", "utf8"));
+  const step = draft.definition.steps[0];
+  step.connection_id = (await connection.json()).id;
+  async function publish(revision: number, field: string) {
+    step.mapping.fields.payment_id.from = field;
+    draft.expected_revision = revision - 1;
+    expect((await request.put(`${path}/draft`, { headers, data: draft })).status()).toBe(200);
+    expect(
+      (
+        await request.post(`${path}/publish`, { headers, data: { expected_revision: revision } })
+      ).status(),
+    ).toBe(200);
+  }
+  await publish(1, "event.missing");
+  const receipt = await request.post(`${path}/executions`, {
+    headers: { ...headers, "Idempotency-Key": "broken" },
+    data: sample.event,
+  });
+  const run = (await receipt.json()).execution_id;
+  await expect
+    .poll(
+      async () =>
+        (await (await request.get(`/api/v1/executions/${run}`, { headers })).json()).status,
+    )
+    .toBe("failed");
+  await publish(2, "event.payment_id");
+  await page.getByRole("button", { name: "Incidents", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Incident details" });
+  await panel.getByText("View evidence").click();
+  await panel.getByText("Read fixtures for remaining steps").click();
+  await panel.getByLabel("Read fixtures as JSON").fill(JSON.stringify(sample.fixtures));
+  await panel.getByRole("button", { name: "Preview and request correction" }).click();
+  await expect(panel).toContainText("Awaiting approval");
+  page.on("dialog", (dialog) => dialog.accept());
+  await panel.getByRole("button", { name: "Approve plan" }).click();
+  await panel.getByRole("button", { name: "Apply and queue" }).click();
+  await expect(panel.locator(".recovery")).toContainText("Succeeded");
 });

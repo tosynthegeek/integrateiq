@@ -210,6 +210,7 @@ async def review(
     target_version: int,
     *,
     lock: bool,
+    correction: bool = False,
 ) -> Review:
     tenant = source.organization_id
     if source.verification_key or source.status not in {
@@ -219,14 +220,15 @@ async def review(
     }:
         raise Conflict
     if target_version < source.workflow_version or (
-        mode == "resume" and target_version != source.workflow_version
+        (mode == "resume" or (source.status == "failed" and not correction))
+        and target_version != source.workflow_version
     ):
         raise Conflict
     # Serialize decisions across a whole replay family, including sibling requests.
     receipt = await session.get(
         TriggerEvent, (tenant, source.trigger_event_id), with_for_update=lock
     )
-    if receipt is None:
+    if receipt is None or receipt.kind == "repair":
         raise Conflict
     if await blocks_recovery(session, source, lock=lock):
         raise Conflict
@@ -374,16 +376,8 @@ async def authorize(
             ["status", "failure_code", "generation"],
         )
     else:
-        run = Execution(
-            organization_id=source.organization_id,
-            workflow_id=source.workflow_id,
-            workflow_version=command.target_version,
-            trigger_event_id=source.trigger_event_id,
-            replay_of=source.id,
-            replay_request_id=command.request_id,
-        )
-        session.add(run)
-        await session.flush()
+        assert command.request_id is not None
+        run = await linked(session, source, command.target_version, command.request_id)
         audit(
             session,
             run,
@@ -393,4 +387,20 @@ async def authorize(
             ["replay_of", "workflow_version"],
         )
     service.dispatch(session, run, await service.database_time(session))
+    return run
+
+
+async def linked(
+    session: AsyncSession, source: Execution, target_version: int, request_id: UUID
+) -> Execution:
+    run = Execution(
+        organization_id=source.organization_id,
+        workflow_id=source.workflow_id,
+        workflow_version=target_version,
+        trigger_event_id=source.trigger_event_id,
+        replay_of=source.id,
+        replay_request_id=request_id,
+    )
+    session.add(run)
+    await session.flush()
     return run

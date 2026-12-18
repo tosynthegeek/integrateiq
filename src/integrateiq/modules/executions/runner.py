@@ -19,6 +19,7 @@ from integrateiq.modules.executions import (
     imports,
     orders,
     progress,
+    repairs,
     service,
     shipping,
 )
@@ -82,6 +83,8 @@ async def _execute(
             )
         ).all()
 
+    if receipt.kind == "repair":
+        return await repairs.execute(sessions, settings, claim, receipt.trigger_id)
     try:
         definition = Definition.model_validate(version.definition)
         event = await load_event(receipt, settings)

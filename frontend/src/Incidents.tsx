@@ -3,6 +3,7 @@ import { Bell, CircleAlert, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { type Api, ApiError, type IncidentAction, type Membership, type Occurrence } from "./api";
 import { label, timestamp } from "./format";
+import { RecoveryPanel } from "./RecoveryPanel";
 import { Status, TimelinePanel } from "./Timeline";
 
 type Props = { api: Api; membership: Membership };
@@ -152,7 +153,17 @@ function Details({ api, membership, id }: Props & { id: string }) {
               {expanded === row.number ? "Hide evidence" : "View evidence"}
             </span>
           </button>
-          {expanded === row.number && <Evidence api={api} org={org} row={row} />}
+          {expanded === row.number && (
+            <>
+              <Evidence api={api} org={org} row={row} />
+              <RecoveryPanel
+                api={api}
+                membership={membership}
+                incident={item}
+                occurrence={row.number}
+              />
+            </>
+          )}
         </div>
       ))}
       {item.next_before && (

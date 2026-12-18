@@ -43,6 +43,7 @@ async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
                     "SELECT 1 FROM reconciliation_rules UNION ALL "
                     "SELECT 1 FROM reconciliation_runs UNION ALL "
                     "SELECT 1 FROM reconciliation_findings UNION ALL "
+                    "SELECT 1 FROM proposals UNION ALL "
                     "SELECT 1 FROM incidents UNION ALL "
                     "SELECT 1 FROM incident_occurrences UNION ALL "
                     "SELECT 1 FROM incident_policies UNION ALL "

@@ -24,6 +24,29 @@ SELECT_PAGE = """
 """
 
 
+async def lookup(
+    db: postgres.Accounting, key: batch.CustomerKey
+) -> batch.Customer | None:
+    try:
+        async with db.transaction(write=False) as conn:
+            row = await conn.fetchrow(
+                "SELECT updated_at,name FROM accounting.customers "
+                "WHERE organization_id=$1 AND partition=$2 AND customer_id=$3",
+                db.tenant,
+                key.partition,
+                key.customer_id,
+            )
+    except asyncpg.PostgresError, asyncpg.InterfaceError:
+        raise OSError("Report source unavailable") from None
+    return (
+        batch.Customer(
+            partition=key.partition, customer_id=key.customer_id, **dict(row)
+        )
+        if row
+        else None
+    )
+
+
 async def page(
     db: postgres.Accounting, partition: batch.Partition, window: batch.Window
 ) -> batch.Page:

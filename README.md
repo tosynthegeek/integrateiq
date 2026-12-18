@@ -22,6 +22,8 @@ submits manual payment checks and shows execution and attempt history.
 [Incidents](#triage-incidents) group failures and findings with in-app alerts,
 linked evidence and audited operator actions.
 The API supports audited cancellation, same-version resume and linked replay.
+Operators can [request a repair or corrected execution](#approve-a-repair-or-correction)
+from the incident dashboard.
 Production identity integration is planned for a later phase.
 
 ## Run the signed order demo
@@ -903,7 +905,7 @@ provide a cross-system snapshot or perform repairs.
 
 ## Triage incidents
 
-Upgrade PostgreSQL to migration `0014` and restart the API and workers.
+Upgrade PostgreSQL to migration `0015` and restart the API and workers.
 Incident collection begins with new terminal failures, exhausted retries,
 unknown outcomes and reconciliation findings. Existing history stays as-is.
 
@@ -958,6 +960,74 @@ Unresolved incidents, expired leases and backlog are current snapshots.
 Queue depth counts pending or retrying executions whose current dispatch
 is due. Lag measures the oldest due dispatch. Reconciliation lag measures
 the age of the oldest unfinished scan. Both lags are in seconds.
+
+## Approve a repair or correction
+
+Apply migration `0015` and restart the API and execution workers together.
+In **Incidents**, expand **View evidence** on an open or acknowledged
+occurrence. An operator or admin can preview and request a plan. An admin
+reviews the version, carried steps and possible writes, then confirms
+**Approve plan** and **Apply and queue** separately. One admin can perform
+both actions. Check the resulting execution and verify the destination
+before resolving the incident. Each transition records the actor and time.
+
+### Correct a failed mapping
+
+For a local example, publish the [order workflow](#create-a-purchase-order-through-soap)
+with the `CustomerName` source set to `event.customer.absent`. Submit a new
+order using the original example event. Payment verification succeeds,
+then mapping fails before the SOAP call. Restore `event.customer.name`,
+save the next draft and publish it. Request a correction from the original
+incident. The preview should carry `verify_payment` and start at
+`create_purchase_order`. The linked execution sends the order once.
+
+A preview uses the original event and verified outputs. Provide JSON fixtures
+keyed by step ID for remaining reads, as in a workflow dry run. Fixtures are
+never executed or stored in the proposal. The worker performs real reads.
+A successful preview checks mapping and contracts and cannot predict partner
+availability.
+
+Corrections require the latest published version of the same workflow,
+an unchanged trigger, matching ordered step IDs and operations, an identical
+successful prefix with saved outputs and a changed failed step. The original
+execution and attempts remain available. Skipped prefixes, batch steps,
+uncertain outcomes and failed writes with existing attempts require separate
+review. A mapping correction cannot add support for a new SOAP contract.
+
+### Repair one finding
+
+Use the latest completed scan with the current rule and published version.
+Start a fresh scan for older reports without row fingerprints.
+
+- For a missing, late or mismatched report row, the worker checks the
+  PostgreSQL source fingerprint again and compares the SQL Server destination
+  under a key-range lock. It verifies the write before committing. A changed
+  source, changed target or newer destination blocks replacement. An already
+  matching destination needs no write. Source and target checks use separate
+  transactions, so run reconciliation again to detect later drift.
+- For a missing shipment the worker reconstructs the CSV from saved evidence,
+  checks the approved digest and publishes without overwriting. After a lost
+  reply or lease it only verifies the remote file. A changed file, duplicate
+  record or unverifiable finding requires manual investigation.
+
+Repairs use the normal outbox and execution worker. They leave import
+checkpoints unchanged. An applied proposal cannot be queued twice, and a
+repair cannot be replayed as an ordinary workflow. For another repair,
+reconcile again and review the new evidence.
+
+### Proposal API
+
+Use the normal tenant headers. Each proposal binds the incident revision,
+occurrence, published target and plan. A change to the incident, source
+execution or published target can invalidate approval. After HTTP 409,
+refresh the evidence and review the plan again.
+
+| Request under `/api/v1` | Body or result |
+| --- | --- |
+| `POST /proposals` | Send `incident_id`, `occurrence`, the incident's `expected_revision` and optional `fixtures` for remaining reads. Returns a validated plan at revision 1 without partner writes. |
+| `GET /proposals?incident_id={id}&occurrence=1` | Latest 20 plans for that occurrence, newest first. |
+| `POST /proposals/{id}/approve` | Send `{"expected_revision":1}`. Approval moves the proposal to revision 2. |
+| `POST /proposals/{id}/apply` | Send `{"expected_revision":2}`. HTTP 202 includes the queued `execution_id`. Track it under `GET /executions/{id}`. |
 
 ## Run the worker
 
@@ -1196,8 +1266,11 @@ conditional writes. For example, a payment-only retry could use this body.
 {"mode":"resume","target_version":1,"expected_generation":1,"approved_writes":[]}
 ```
 
-**Replay** starts a linked execution from the first step on the same or a
-newer published version of the same workflow. It uses the original input,
+**Replay** starts a linked execution from the first step. A failed run can
+replay its pinned version. Switching a failed run to a newer version requires
+an [approved correction](#approve-a-repair-or-correction). A cancelled or
+successful run can replay on the same or a newer published version of the
+same workflow. Full replay uses the original input,
 rechecks the trigger and source schemas and reruns reads. It carries no
 step outputs across versions. The business ledger reuses matching confirmed
 orders and rejects conflicting content. A replay cannot redirect a confirmed

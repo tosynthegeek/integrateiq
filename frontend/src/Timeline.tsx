@@ -43,6 +43,9 @@ export function TimelinePanel({ data, name }: { data: Timeline; name: string }) 
                 <strong>{label(step.step_id)}</strong>
                 <Status value={step.status} />
               </div>
+              {data.replay_of && step.status === "succeeded" && !step.attempts.length && (
+                <p>Verified result carried forward from the original execution.</p>
+              )}
               {!step.attempts.length && step.error_code && <p>{label(step.error_code)}</p>}
               {step.attempts.map((attempt) => (
                 <div className="attempt" key={attempt.number}>

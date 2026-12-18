@@ -36,6 +36,7 @@ from integrateiq.modules.incidents.models import (
     Incident,
     Occurrence,
 )
+from integrateiq.modules.incidents.proposals import Proposal
 
 # Never take the test database host or name from the developer's environment.
 LOCAL_SERVER = "integrateiq:localdev@127.0.0.1:55432"
@@ -135,7 +136,7 @@ async def sessions(session: AsyncSession) -> AsyncIterator[Sessions]:
     factory = async_sessionmaker(session.bind)
     yield factory
     async with factory.begin() as db:
-        for model in (Alert, Occurrence, Incident, AlertPolicy):
+        for model in (Proposal, Alert, Occurrence, Incident, AlertPolicy):
             await db.execute(delete(model))
         await db.execute(delete(LocalJob))
         await db.execute(delete(Outbox))

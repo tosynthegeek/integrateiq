@@ -27,12 +27,14 @@ def customer(
         return Difference(
             key, "unverifiable", {**evidence, "reason": "target_unavailable"}
         )
+    evidence["source_digest"] = expected.digest
     if not observed:
         return Difference(key, "missing", {**evidence, "observed_count": 0})
     if len(observed) > 1:
         return Difference(key, "duplicate", {**evidence, "observed_at_least": 2})
     actual = observed[0]
     evidence["observed_at"] = actual.updated_at
+    evidence["observed_digest"] = actual.digest
     delta = expected.updated_at - actual.updated_at
     if delta > rule.tolerance_seconds:
         return Difference(key, "late", evidence)

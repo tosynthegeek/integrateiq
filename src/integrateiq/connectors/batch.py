@@ -1,6 +1,7 @@
 """Fixed contracts for bounded, ordered imports."""
 
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -37,6 +38,10 @@ class Customer(CustomerKey):
     @property
     def key(self) -> str:
         return f"{self.partition}/{self.customer_id}/{self.updated_at}"
+
+    @property
+    def digest(self) -> str:
+        return sha256(self.canonical()).hexdigest()
 
     def canonical(self) -> bytes:
         return self.model_dump_json().encode()
