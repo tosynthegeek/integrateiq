@@ -5,6 +5,7 @@ import warnings
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -84,9 +85,9 @@ class _Malformed(InvalidShipment):
     pass
 
 
-async def _read(
-    client: asyncssh.SFTPClient, path: str, key: Key, *, mtime: int | None = None
-) -> Shipment | None:
+async def _read_bytes(
+    client: asyncssh.SFTPClient, path: str, *, mtime: int | None = None
+) -> bytes | None:
     try:
         attrs = await client.lstat(path)
     except asyncssh.SFTPNoSuchFile:
@@ -103,6 +104,15 @@ async def _read(
         data = await remote.read(MAX_BYTES + 1)
     if len(data) != attrs.size:
         raise InvalidShipment("File changed during transfer")
+    return data
+
+
+async def _read(
+    client: asyncssh.SFTPClient, path: str, key: Key, *, mtime: int | None = None
+) -> Shipment | None:
+    data = await _read_bytes(client, path, mtime=mtime)
+    if data is None:
+        return None
     try:
         return decode(data, key)
     except InvalidShipment:
@@ -228,6 +238,23 @@ class Logistics:
     async def download(self, key: Key) -> Shipment | None:
         async with self._session() as client:
             return await _read(client, "/" + key.filename, key)
+
+    async def observe(self, keys: list[Key]) -> dict[str, str | None]:
+        """Missing files map to None. Unreadable files have no observation."""
+        if len(keys) > 50:
+            raise InvalidShipment("Too many files")
+        observed = {}
+        if keys:
+            async with self._session() as client:
+                for key in keys:
+                    try:
+                        data = await _read_bytes(client, "/" + key.filename)
+                    except InvalidShipment, asyncssh.SFTPPermissionDenied:
+                        continue
+                    observed[key.order_id] = (
+                        sha256(data).hexdigest() if data is not None else None
+                    )
+        return observed
 
     async def upload(self, row: Shipment) -> Shipment:
         final = "/" + row.filename

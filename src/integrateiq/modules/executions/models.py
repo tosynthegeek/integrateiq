@@ -242,6 +242,14 @@ class StepExecution(Base):
 class StepAttempt(Base):
     __tablename__ = "step_attempts"
     __table_args__ = (
+        Index(
+            "ix_attempt_reconciliation",
+            "organization_id",
+            "step_id",
+            "operation_key",
+            "finished_at",
+            postgresql_where=text("operation_key IS NOT NULL"),
+        ),
         ForeignKeyConstraint(
             ["organization_id", "execution_id", "step_id"],
             [

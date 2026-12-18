@@ -15,6 +15,8 @@ against the destination using the original order ID. It also
 into PostgreSQL with resumable checkpoints and quarantine records. An optional
 [SQL Server reporting workflow](#sync-customer-reports-to-sql-server) copies
 the current customer data into a separate reporting database.
+[Reconciliation](#reconcile-reports-and-shipment-files) checks customer
+reports and confirmed shipment files for discrepancies.
 The [React dashboard](#run-the-execution-dashboard)
 submits manual payment checks and shows execution and attempt history.
 The API supports audited cancellation, same-version resume and linked replay.
@@ -824,6 +826,75 @@ the connector, API and worker against a disposable platform database.
 Synthetic rows use unique partitions in the partner volumes. The script
 leaves the reporting service available. CI runs this suite when
 `ACCEPT_SERVICE_BUS_AND_SQL_SERVER_EULAS` is `Y`.
+
+## Reconcile reports and shipment files
+
+Apply migration `0013` using the [Compose setup](#run-with-docker-compose).
+Run the reconciliation worker in its own terminal. For recurring checks,
+also run the [scheduler](#schedule-a-workflow) in another terminal.
+
+```sh
+docker compose run --rm worker python -m integrateiq.workers.reconciliation
+```
+
+Add `--once` to process at most one page. Each process handles one page at
+a time independently of the integration worker. The platform PostgreSQL
+database queues runs and stores their findings. All partner operations
+during a check are reads.
+
+### Configure a check
+
+As an admin, send one of the following examples to
+`POST /api/v1/reconciliation/rules` with the usual tenant headers. Replace
+`workflow_id`, `workflow_version` and `step_id` with the published step to
+check. The rule inherits its connection revisions and business keys.
+
+| Rule | Source and comparison |
+| --- | --- |
+| [Customer reports](examples/reconcile-reports.json) | Use a [reporting step](#sync-customer-reports-to-sql-server). For each PostgreSQL customer in the selected partition, check the SQL Server record by case-sensitive customer ID. Set `compare_name` to false for timestamps only. Names use Unicode NFC normalization. |
+| [Shipment files](examples/reconcile-shipments.json) | Use an [SFTP upload step](#deliver-a-shipment-over-sftp). Check each confirmed delivery once against the SHA-256 digest of the actual file bytes at the expected order filename. A matching file proves content at check time. Partner ingestion requires separate evidence. |
+
+Choose a `batch_size` of 1–50. Each run fixes a cutoff at submission time
+minus `grace_seconds` (default 300). Customer update times and shipment
+confirmations after that cutoff wait for another run. Set the grace period
+to zero to check a just-delivered test shipment.
+
+Set `interval_seconds` to 60–31536000 for a recurring rule or null for
+manual checks only. Each revision starts its timer from publication. The
+scheduler combines missed intervals into one check and skips occurrences
+while a run is active. Use `PUT /api/v1/reconciliation/rules/{id}` with
+the full definition and an `Expected-Revision` header to revise a rule.
+An accepted run keeps its original revision. To pause a rule after a
+connection is disabled, change only the interval to null.
+
+### Start a run and read evidence
+
+Admins and operators can start a run. Viewers can inspect rules and results.
+Use the following routes under `/api/v1/reconciliation`.
+
+| Request | Result |
+| --- | --- |
+| `GET /rules` | Current definitions and next due times. Page by `after` using the last rule ID. |
+| `GET /rules/{id}?revision=1` | Inspect a specific revision. Omit the query for the current one. |
+| `POST /rules/{id}/runs` | Send an `Idempotency-Key` header and no body. Returns 202 and a run ID. Repeating the key returns the same run. A different key during an active scan returns 409. |
+| `GET /rules/{id}/runs` | Run history, newest first. Pass the last run ID as `before`. |
+| `GET /runs/{run_id}` | Status, checked count, discrepancy count and findings. Pass `next_after` as `after` for the next page. |
+
+Page sizes for API responses use `limit` (1–100, default 50).
+A **completed** scan can have findings. A missing target yields `missing`.
+Two observed rows for one expected key yield `duplicate`. A report older
+than the source by more than `tolerance_seconds` yields `late`. A newer
+timestamp outside tolerance, changed name or different file digest yields
+`mismatch`. Unreadable evidence yields `unverifiable`. A source scan that
+cannot enumerate its expected records fails the run. Findings omit names,
+file contents, credentials and raw partner errors.
+
+Each page saves findings and progress together. A worker that loses its
+60-second lease cannot commit the page. After three abandoned attempts
+on a page the run fails. Every new scan revisits the eligible source keys
+to catch changes and deletions at the destination. This costs more reads
+than an incremental sync. The scan does not identify target-only keys,
+provide a cross-system snapshot or perform repairs.
 
 ## Run the worker
 

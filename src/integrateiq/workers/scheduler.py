@@ -1,4 +1,4 @@
-"""Dispatch due UTC schedules to the existing execution outbox."""
+"""Dispatch due workflow and reconciliation schedules on the database clock."""
 
 import argparse
 import asyncio
@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from integrateiq.core.config import Settings
 from integrateiq.infrastructure.database import create_engine
+from integrateiq.modules.reconciliation import service as reconciliation
 from integrateiq.modules.triggers.scheduling import BATCH_SIZE, dispatch_due
 from integrateiq.modules.triggers.service import WorkflowUnavailable
 
@@ -24,6 +25,8 @@ async def run(settings: Settings, *, once: bool) -> None:
             try:
                 async with sessions.begin() as session:
                     processed = await dispatch_due(session, settings)
+                async with sessions.begin() as session:
+                    checks = await reconciliation.dispatch_due(session, BATCH_SIZE)
             except (
                 WorkflowUnavailable,
                 SQLAlchemyError,
@@ -36,11 +39,11 @@ async def run(settings: Settings, *, once: bool) -> None:
                     raise SystemExit(1) from None
                 await asyncio.sleep(5)
                 continue
-            if processed or once:
-                log.info("scheduler.tick", processed=processed)
+            if processed or checks or once:
+                log.info("scheduler.tick", processed=processed, reconciliation=checks)
             if once:
                 return
-            if processed < BATCH_SIZE:
+            if max(processed, checks) < BATCH_SIZE:
                 await asyncio.sleep(5)
     finally:
         await engine.dispose()

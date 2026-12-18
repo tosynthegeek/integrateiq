@@ -35,6 +35,7 @@ jobs:
       - run: uv run --locked alembic check
       - run: docker compose run --rm worker python -m integrateiq.workers --once
       - run: docker compose run --rm worker python -m integrateiq.workers.scheduler --once
+      - run: docker compose run --rm worker python -m integrateiq.workers.reconciliation --once
       - run: docker compose up -d --wait --wait-timeout 60 api payment-rest erp-soap external-postgres logistics-sftp
       - run: docker compose exec -T api python - < tests/smoke_runtime.py
       - run: docker compose exec -T api python - < tests/smoke_payments.py

@@ -1,0 +1,10 @@
+{
+  "name": "Verify delivery files",
+  "workflow_id": "11111111-1111-1111-1111-111111111111",
+  "workflow_version": 1,
+  "step_id": "deliver_shipment",
+  "comparison": {"type": "shipment_delivery"},
+  "batch_size": 25,
+  "grace_seconds": 300,
+  "interval_seconds": 3600
+}

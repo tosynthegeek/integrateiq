@@ -15,6 +15,7 @@ from integrateiq.connectors import batch, imports, postgres, sqlserver
 from integrateiq.core.config import Settings
 from integrateiq.main import create_app
 from integrateiq.modules.identity.seed import demo_id, seed
+from integrateiq.workers import reconciliation
 from integrateiq.workers.__main__ import run
 
 NORTH = demo_id("north")
@@ -185,6 +186,39 @@ async def workflows(client: AsyncClient, settings: Settings) -> None:
     await execute(report, {"partition": conflict}, "import_rejected")
     assert (await client.get(checkpoints + conflict)).status_code == 404
     assert await target.lookup(pending) is None
+
+    # Use a new partition and introduce drift before the read-only check.
+    drift = uuid4().hex
+    missing, late_row, wrong, match = [customer(drift, key) for key in "abcd"]
+    await store(missing, late_row, wrong, match)
+    stale = customer(drift, "b", 90)
+    changed_name = customer(drift, "c", 100, "Private name")
+    await target.apply([stale, changed_name, match])
+    spec = json.loads(Path("/examples/reconcile-reports.json").read_text())
+    spec.update(workflow_id=report.split("/")[-1], batch_size=2)
+    spec["comparison"]["partition"] = drift
+    root_url = "/api/v1/reconciliation"
+    rule = await client.post(root_url + "/rules", json=spec)
+    assert rule.status_code == 201, rule.text
+    runs = root_url + "/rules/" + rule.json()["id"] + "/runs"
+    started = await client.post(runs, headers={"Idempotency-Key": "check-1"})
+    assert started.status_code == 202, started.text
+    for _ in range(2):
+        await reconciliation.run(settings, once=True)
+    result = await client.get(root_url + "/runs/" + started.json()["id"])
+    check = result.json()
+    assert check["status"] == "completed" and check["checked"] == 4, check
+    assert [(row["record_key"], row["kind"]) for row in check["findings"]] == [
+        ("a", "missing"),
+        ("b", "late"),
+        ("c", "mismatch"),
+    ], check
+    assert "Private name" not in result.text
+    assert await target.lookup(missing) is None
+    assert await target.lookup(wrong) == changed_name
+    assert await target.lookup(late_row) == stale
+    assert (await client.get(checkpoints + drift)).status_code == 404
+    print("Two-page read-only PostgreSQL and SQL Server reconciliation passed")
 
     disabled = await client.patch(
         connections + "/" + target_id, json={"expected_revision": 1, "enabled": False}

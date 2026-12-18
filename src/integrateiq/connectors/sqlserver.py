@@ -28,6 +28,28 @@ _LOOKUP = """
     FROM dbo.customers WHERE organization_id=? AND partition_id=? AND customer_id=?
 """
 _PROBE = "SELECT TOP (0) partition_id, customer_id, updated_at, name FROM dbo.customers"
+_OBSERVE = """
+    DECLARE @org uniqueidentifier=?, @part varchar(64)=?;
+    SELECT c.partition_id, c.customer_id, c.updated_at, c.name
+    FROM OPENJSON(CAST(? AS nvarchar(max))) WITH (id varchar(64) '$') AS keys_to_check
+    CROSS APPLY (
+        SELECT TOP (2) partition_id, customer_id, updated_at, name
+        FROM dbo.customers
+        WHERE organization_id=@org AND partition_id=@part
+              AND customer_id=keys_to_check.id COLLATE Latin1_General_100_BIN2
+    ) AS c;
+"""
+
+
+@dataclass(frozen=True)
+class _Keys:
+    partition: str
+    ids: list[str]
+
+
+type _Request = CustomerKey | list[Customer] | _Keys | None
+
+
 # Acquire range locks before inserting missing keys. Verify every result in
 # Python before committing, including exact Unicode contents at equal versions.
 _APPLY = """
@@ -113,6 +135,19 @@ class Reporting:
         result = await self._run(key)
         return result[0] if result else None
 
+    async def observe(self, keys: list[CustomerKey]) -> list[Customer]:
+        """Read up to two rows per expected key to detect uniqueness drift."""
+        if not keys:
+            return []
+        ids = [key.customer_id for key in keys]
+        if (
+            len(ids) > 50
+            or len(set(ids)) != len(ids)
+            or any(key.partition != keys[0].partition for key in keys)
+        ):
+            raise Refused
+        return await self._run(_Keys(keys[0].partition, ids))
+
     async def apply(self, rows: list[Customer]) -> None:
         if not rows:
             return
@@ -124,9 +159,7 @@ class Reporting:
             raise Refused
         await self._run(rows)
 
-    async def _run(
-        self, request: CustomerKey | list[Customer] | None
-    ) -> list[Customer]:
+    async def _run(self, request: _Request) -> list[Customer]:
         password = validate_target(self.config, self.tenant, self.settings)
         timeout = self.config.timeout_seconds
         async with asyncio.timeout(timeout):
@@ -137,7 +170,7 @@ class Reporting:
     def _transaction(
         self,
         password: SecretStr,
-        request: CustomerKey | list[Customer] | None,
+        request: _Request,
         deadline: float,
     ) -> list[Customer]:
         # Keep the optional native library out of unrelated workflows.
@@ -164,15 +197,19 @@ class Reporting:
                     return []
                 if isinstance(request, CustomerKey):
                     cur.execute(_LOOKUP, org, request.partition, request.customer_id)
+                elif isinstance(request, _Keys):
+                    cur.execute(
+                        _OBSERVE, org, request.partition, json.dumps(request.ids)
+                    )
                 else:
                     payload = json.dumps(
                         [r.model_dump() for r in request], ensure_ascii=False
                     )
                     cur.execute(_APPLY, org, request[0].partition, payload)
-                    # ODBC can return intermediate row counts before the read-back.
-                    while cur.description is None:
-                        if not cur.nextset():
-                            raise Refused
+                # ODBC can return intermediate row counts before the read-back.
+                while cur.description is None:
+                    if not cur.nextset():
+                        raise Refused
                 result = [
                     Customer(partition=p, customer_id=k, updated_at=t, name=n)
                     for p, k, t, n in cur.fetchall()
