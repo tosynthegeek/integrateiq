@@ -1,4 +1,4 @@
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
@@ -23,6 +23,7 @@ from integrateiq.modules.workflows.schemas import (
     Definition,
     Detail,
     DryRun,
+    ImportType,
     PreviewStep,
     Published,
     PublishedSummary,
@@ -158,7 +159,7 @@ async def inspect_workflow(
 async def checkpoint_status(
     workflow_id: UUID,
     step_id: Name,
-    source: Literal["sync_customers", "import_shipments"],
+    source: ImportType,
     partition: Identifier,
     tenant: Tenant,
     session: Session,

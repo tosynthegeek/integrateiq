@@ -5,14 +5,16 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from integrateiq.connectors import http, postgres, sftp
+from integrateiq.connectors import http, postgres, sftp, sqlserver
 from integrateiq.connectors.http import HttpConfig
 from integrateiq.connectors.postgres import PostgresConfig
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
 from integrateiq.modules.connections.models import Connection, ConnectionVersion
 
-type ConnectionConfig = HttpConfig | PostgresConfig | sftp.SftpConfig
+type ConnectionConfig = (
+    HttpConfig | PostgresConfig | sftp.SftpConfig | sqlserver.SqlServerConfig
+)
 parse_config = TypeAdapter(ConnectionConfig).validate_python
 
 
@@ -21,6 +23,8 @@ def validate_target(config: ConnectionConfig, tenant: UUID, settings: Settings) 
         sftp.validate_target(config, tenant, settings)
     elif isinstance(config, PostgresConfig):
         postgres.validate_target(config, tenant, settings)
+    elif isinstance(config, sqlserver.SqlServerConfig):
+        sqlserver.validate_target(config, tenant, settings)
     else:
         http.validate_target(config, tenant, settings)
 
@@ -43,7 +47,11 @@ class SftpInfo(sftp.SftpConfig, Details):
     pass
 
 
-type ConnectionInfo = HttpInfo | PostgresInfo | SftpInfo
+class SqlServerInfo(sqlserver.SqlServerConfig, Details):
+    pass
+
+
+type ConnectionInfo = HttpInfo | PostgresInfo | SftpInfo | SqlServerInfo
 parse_info = TypeAdapter(ConnectionInfo).validate_python
 
 

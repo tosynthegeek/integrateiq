@@ -73,8 +73,15 @@ class CustomerPut(Rule):
     type: Literal["customer_put"]
 
 
+class ReportLookup(Rule):
+    type: Literal["report_lookup"]
+
+
+type ImportType = Literal["sync_customers", "import_shipments", "report_customers"]
+
+
 class BatchImport(Rule):
-    type: Literal["sync_customers", "import_shipments"]
+    type: ImportType
     source_id: UUID = Field(strict=False)
     source_revision: int = Field(ge=1, le=2147483647)
     page_size: int = Field(default=25, ge=1, le=50)
@@ -85,7 +92,11 @@ class BatchImport(Rule):
         return (
             self.source_id,
             self.source_revision,
-            "rest" if self.type == "sync_customers" else "sftp",
+            {
+                "sync_customers": "rest",
+                "import_shipments": "sftp",
+                "report_customers": "postgresql",
+            }[self.type],
         )
 
 
@@ -100,6 +111,7 @@ class WorkflowStep(StepRules):
         | ShipmentRead
         | CustomerPut
         | BatchImport
+        | ReportLookup
     ) = Field(discriminator="type")
 
     @property
@@ -107,6 +119,11 @@ class WorkflowStep(StepRules):
         protocol = "rest"
         if isinstance(self.operation, SoapOperation):
             protocol = "soap"
+        elif (
+            isinstance(self.operation, ReportLookup)
+            or self.operation.type == "report_customers"
+        ):
+            protocol = "sqlserver"
         elif isinstance(self.operation, (LedgerOperation, BatchImport)):
             protocol = "postgresql"
         elif isinstance(self.operation, (ShipmentUpload, ShipmentRead)):
@@ -142,6 +159,8 @@ class WorkflowStep(StepRules):
         fields = self.mapping.fields
         if isinstance(self.operation, CustomerPut):
             model = batch.Customer
+        elif isinstance(self.operation, ReportLookup):
+            model = batch.CustomerKey
         elif isinstance(self.operation, BatchImport):
             model = batch.Partition
         elif isinstance(self.operation, PaymentLookup):
@@ -245,6 +264,7 @@ class DryRun(Revision):
     fixtures: dict[
         str,
         PaymentOutput
+        | batch.Customer
         | OrderReceipt
         | postgres.Record
         | shipments.Shipment
@@ -257,6 +277,7 @@ class PreviewStep(BaseModel):
     status: Literal["passed", "skipped"]
     mapped_input: (
         batch.Customer
+        | batch.CustomerKey
         | batch.Partition
         | PaymentInput
         | Order

@@ -25,7 +25,16 @@ from workflow_helpers import (
     setup_draft,
 )
 
-from integrateiq.connectors import batch, customers, http, postgres, sftp, shipments
+from integrateiq.connectors import (
+    batch,
+    customers,
+    http,
+    imports,
+    postgres,
+    report_source,
+    sftp,
+    shipments,
+)
 from integrateiq.core.config import Settings
 from integrateiq.modules.executions import checkpoints, service
 from integrateiq.modules.executions.models import Execution
@@ -377,6 +386,36 @@ async def test_checkpoint_compare_and_swap(
     saved = await state(sessions, part)
     assert saved and saved.watermark == 100 and saved.revision == 1
     assert len((await client.get(url + "/quarantine")).json()) == 1
+
+
+async def test_report_source_handles_rows_updated_between_pages(
+    app_settings: Settings,
+) -> None:
+    source = database(app_settings)
+    part = batch.Partition(partition=uuid4().hex)
+    first, last = [customer(part.partition, key, 100) for key in ("A", "a")]
+    await imports.apply(
+        source,
+        batch.Page(
+            [batch.Row((100, "A"), first), batch.Row((100, "a"), last)], 100, False
+        ),
+    )
+    page = await report_source.page(source, part, batch.Window((0, ""), None, 1))
+    assert page.more and page.rows[0].value == first and page.snapshot == 100
+    changed = customer(part.partition, "a", 200)
+    await imports.apply(
+        source, batch.Page([batch.Row((200, "a"), changed)], 200, False)
+    )
+    rest = await report_source.page(
+        source, part, batch.Window(page.rows[0].position, page.snapshot, 1)
+    )
+    assert not rest.rows and not rest.more
+    fresh = await report_source.page(source, part, batch.Window((100, ""), None, 2))
+    assert [r.value for r in fresh.rows] == [first, changed]
+    other = await report_source.page(
+        database(app_settings, uuid4()), part, batch.Window((0, ""), None, 2)
+    )
+    assert not other.rows
 
 
 async def test_downgrade_protects_imports(

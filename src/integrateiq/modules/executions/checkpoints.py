@@ -152,9 +152,9 @@ class Advance:
                 **scope,
                 source_time=row.position[0],
                 source_key=row.position[1],
-                reason="invalid_customer"
-                if cursor.source == "sync_customers"
-                else "invalid_shipment",
+                reason="invalid_shipment"
+                if cursor.source == "import_shipments"
+                else "invalid_customer",
             )
             for row in page.rows
             if row.value is None

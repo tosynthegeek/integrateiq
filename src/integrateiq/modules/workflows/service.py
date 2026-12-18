@@ -12,7 +12,7 @@ from integrateiq.modules.connections.service import validate_revisions
 from integrateiq.modules.mapping import MappingError
 from integrateiq.modules.triggers.scheduling import sync_publication
 from integrateiq.modules.workflows.accounting import prepare_ledger, verify_ledger
-from integrateiq.modules.workflows.imports import prepare_input
+from integrateiq.modules.workflows.imports import prepare_input, verify_report
 from integrateiq.modules.workflows.models import Workflow, WorkflowVersion
 from integrateiq.modules.workflows.orders import prepare_order, verify_lookup
 from integrateiq.modules.workflows.payment import prepare_payment, verify_payment
@@ -24,6 +24,7 @@ from integrateiq.modules.workflows.schemas import (
     LedgerOperation,
     PaymentOutput,
     PreviewStep,
+    ReportLookup,
     ShipmentRead,
     ShipmentUpload,
     SoapOperation,
@@ -155,8 +156,8 @@ def preview(definition: Definition, request: DryRun) -> list[PreviewStep]:
     results: list[PreviewStep] = []
     for step in definition.steps:
         fixture = request.fixtures.get(step.id)
-        if isinstance(step.operation, (BatchImport, CustomerPut)):
-            if fixture is not None:
+        if isinstance(step.operation, (BatchImport, CustomerPut, ReportLookup)):
+            if step.write_action and fixture is not None:
                 raise MappingError("unexpected_write_fixture", step.id)
             mapped = prepare_input(step, request.event, outputs)
             if mapped is None:
@@ -167,6 +168,12 @@ def preview(definition: Definition, request: DryRun) -> list[PreviewStep]:
                 )
                 if isinstance(mapped, batch.Customer):
                     outputs[step.id] = {"external_reference": mapped.key}
+                elif isinstance(mapped, batch.CustomerKey):
+                    if not isinstance(fixture, batch.Customer):
+                        raise MappingError("missing_fixture", step.id)
+                    outputs[step.id] = verify_report(
+                        step, request.event, outputs, mapped, fixture
+                    )
             continue
         if isinstance(
             step.operation,

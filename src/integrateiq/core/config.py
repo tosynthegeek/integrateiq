@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     local_postgres_credentials: dict[UUID, dict[str, SecretStr]] = Field(
         default_factory=dict
     )
+    local_sqlserver_credentials: dict[UUID, dict[str, SecretStr]] = Field(
+        default_factory=dict
+    )
     database_url: SecretStr = SecretStr(
         "postgresql+asyncpg://integrateiq:localdev@127.0.0.1:55432/integrateiq"
     )
@@ -76,6 +79,8 @@ class Settings(BaseSettings):
             raise ValueError("Local SFTP keys require development or test")
         if not local and self.local_postgres_credentials:
             raise ValueError("Local PostgreSQL credentials require development or test")
+        if not local and self.local_sqlserver_credentials:
+            raise ValueError("Local SQL Server settings require development or test")
         if not local and self.local_webhook_endpoints:
             raise ValueError("Local webhooks require development or test")
         if not local and (

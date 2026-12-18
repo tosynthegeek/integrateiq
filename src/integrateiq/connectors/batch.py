@@ -19,8 +19,11 @@ class Partition(BaseModel):
     partition: Identifier
 
 
-class Customer(Partition):
+class CustomerKey(Partition):
     customer_id: Identifier
+
+
+class Customer(CustomerKey):
     updated_at: Timestamp
     name: str = Field(min_length=1, max_length=120)
 
@@ -58,11 +61,13 @@ class Page:
     snapshot: int
     more: bool
 
-    def validate(self, window: Window) -> None:
+    def validate(self, window: Window, *, mutable: bool = False) -> None:
         if (
             (
                 window.snapshot is not None
-                and (self.snapshot != window.snapshot or not self.rows)
+                and (
+                    self.snapshot != window.snapshot or (not mutable and not self.rows)
+                )
             )
             or len(self.rows) > window.limit
             or (self.more and len(self.rows) != window.limit)

@@ -3,7 +3,7 @@
 IntegrateIQ is a multi-tenant integration and workflow orchestration project.
 The current increment provides a FastAPI application, PostgreSQL storage,
 local authentication, organization-scoped permissions, an audit trail,
-versioned REST, SOAP, PostgreSQL and SFTP connections, declarative mappings, drafts
+versioned REST, SOAP, PostgreSQL, SQL Server and SFTP connections, declarative mappings, drafts
 with fixture previews and immutable publication, and durable submission
 through manual requests, signed webhooks and recurring UTC schedules.
 A separate worker publishes
@@ -12,7 +12,9 @@ payments, creates ERP purchase orders, records them in a separate accounting
 database and delivers shipment files over SFTP. It checks uncertain writes
 against the destination using the original order ID. It also
 [imports REST customers and SFTP shipments](#import-customers-and-shipments)
-into PostgreSQL with resumable checkpoints and quarantine records.
+into PostgreSQL with resumable checkpoints and quarantine records. An optional
+[SQL Server reporting workflow](#sync-customer-reports-to-sql-server) copies
+the current customer data into a separate reporting database.
 The [React dashboard](#run-the-execution-dashboard)
 submits manual payment checks and shows execution and attempt history.
 The API supports audited cancellation, same-version resume and linked replay.
@@ -62,7 +64,7 @@ terminal and are isolated from the dashboard database.
 
 ## Run with Docker Compose
 
-The API image includes Microsoft ODBC Driver 18 for the future SQL Server
+The API image includes Microsoft ODBC Driver 18 for the SQL Server
 connector. The build uses `ACCEPT_EULA=Y` as described in the
 [Microsoft installation guide](https://learn.microsoft.com/en-us/sql/connect/odbc/linux/installing-the-microsoft-odbc-driver-for-sql-server-on-linux).
 Review the license terms before building.
@@ -132,6 +134,7 @@ Environment variables take precedence over the file.
 | `SOAP_ALLOWED_ORIGINS` | JSON list of exact SOAP origins. Defaults to empty. Compose approves only the ERP simulator. |
 | `ACCOUNTING_HOST` | The host process uses `127.0.0.1` on port 55433. Compose uses `external-postgres` on port 5432. |
 | `LOCAL_POSTGRES_CREDENTIALS` | Development and test passwords keyed by organization ID and secret reference. Defaults to empty. The demo grants North Store the `ledger` reference. |
+| `LOCAL_SQLSERVER_CREDENTIALS` | Development and test passwords keyed by organization ID and secret reference. The Compose API and worker give North Store the `reports` reference. |
 | `SFTP_HOST` | Host Python uses `127.0.0.1` on port 18082. Compose uses `logistics-sftp` on port 8022. |
 | `LOCAL_SFTP_KEYS` | Development and test key directory. Each organization has a UUID subdirectory with a trusted `host.pub` and private `logistics.key`. Defaults to disabled. |
 | `LOCAL_REST_CREDENTIALS` | Development-only HTTP credentials for REST and SOAP. JSON mapping from organization ID to named credentials. Each has an `origin`, `auth_type` and secret `value`. Defaults to an empty object. |
@@ -756,6 +759,72 @@ versions, and conflicting shipment contents fail the transaction. A malformed
 source position or an inconsistent page stops progress. A concurrent worker
 with a stale revision fails with `checkpoint_changed`.
 
+## Sync customer reports to SQL Server
+
+The optional `reporting` profile runs SQL Server 2022 Developer on the
+internal Docker network. Use an x86-64 Docker host for this demo. The
+platform and accounting databases stay on PostgreSQL. Review the
+[SQL Server Linux license](https://go.microsoft.com/fwlink/?LinkId=746388)
+before starting. If you accept the license, run the following from the
+repository root.
+
+```sh
+ACCEPT_EULA=Y sh scripts/start-reporting.sh
+docker compose up -d --build --wait api external-postgres
+docker compose exec -T external-postgres psql -U accounting_owner -d accounting -v ON_ERROR_STOP=1 < simulators/imports.sql
+docker compose up -d --build worker
+```
+
+Start with [customer synchronization](#import-customers-and-shipments)
+to populate `accounting.customers` in the external PostgreSQL database.
+The setup SQL above also adds the paging index to existing volumes.
+
+1. As North Store's admin, send `POST /api/v1/connections` with
+   `{"name":"Reports","protocol":"sqlserver","target":"reporting","secret_ref":"reports"}`.
+   Verify the read-only probe with `POST /api/v1/connections/{id}/test`.
+2. Save and publish [the reporting draft](examples/report-customers.json).
+   Use the ledger connection for `1111…`, the reporting connection for
+   `2222…` and their respective revision numbers. Submit `{"partition":"north"}`.
+   The step copies up to 50 customers per execution. Check
+   `GET /api/v1/workflows/{id}/checkpoints/report_customers?source=report_customers&partition=north`
+   and repeat with a fresh submission key while `has_more` is true.
+3. Publish [the lookup draft](examples/report-lookup.json) with the reporting
+   connection. Submit `{"partition":"north","customer_id":"c1"}`. The step reads
+   one customer and exposes the row to subsequent workflow steps. For an
+   offline preview supply a `report_lookup` fixture with `partition`,
+   `customer_id`, `updated_at` and `name`. Execution history omits the row.
+
+The report is a current-state copy. Each scan fixes an upper timestamp
+and reads pages ordered by timestamp and case-sensitive customer ID.
+A customer updated beyond the ceiling moves to the next scan. The same
+[overlap and quarantine rules](#check-import-progress) apply. The sync
+does not copy deletions or preserve intermediate customer versions.
+
+The worker uses up to four ODBC threads per process. It sends a parameterized
+batch, inserts missing keys, updates older versions and verifies every row
+before committing. A conflicting name at an equal timestamp rolls back
+the page. A late commit after a timeout can safely be retried.
+
+The local script keeps the administrator password in the ignored
+`.local/reporting-admin` file. Keep it with the `reporting_data` volume.
+The API and worker use the restricted `report_writer` login with tenant
+filtering. The demo trusts the container's TLS certificate and publishes
+no SQL Server host port. The connector is limited to development and test.
+Use `docker compose stop reporting` to free memory and the startup script
+to restart it.
+
+### Verify reporting
+
+```sh
+ACCEPT_EULA=Y sh tests/sqlserver/run.sh
+```
+
+This starts the required databases, builds the Linux API image, and runs
+the connector, API and worker against a disposable platform database.
+Synthetic rows use unique partitions in the partner volumes. The script
+leaves the reporting service available. CI runs this suite when
+`ACCEPT_SERVICE_BUS_AND_SQL_SERVER_EULAS` is `Y`.
+
 ## Run the worker
 
 After migrating PostgreSQL, run the worker alongside the API. Compose mounts
@@ -871,7 +940,7 @@ ACCEPT_EULA=Y sh tests/servicebus/run.sh
 
 The script generates a disposable SQL password, starts a separate Compose
 project, waits for readiness, runs the shared tests and removes its containers
-on exit. SQL Server supports the emulator only. The application and tests
+on exit. The emulator uses its own SQL Server instance. The broker tests
 keep using PostgreSQL. The emulator's AMQP and health ports bind to loopback.
 The tests use a dedicated queue with a five-second lock and duplicate detection
 disabled to exercise redelivery and duplicate execution protection.
@@ -1071,7 +1140,7 @@ port 15173. Browser screenshots are written to the ignored
 
 Local development and CI use PostgreSQL 18. Azure Database for PostgreSQL
 Flexible Server is the planned deployment target with the same migration history.
-External PostgreSQL uses separate credentials. SQL Server support is planned.
+External PostgreSQL and SQL Server reporting use separate credentials.
 
 A user is identified by issuer and subject. Each organization assigns that user
 one role through a membership. Tenant-owned records that reference a member

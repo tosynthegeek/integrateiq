@@ -40,6 +40,7 @@ from integrateiq.modules.workflows.schemas import (
     Definition,
     LedgerOperation,
     PaymentOutput,
+    ReportLookup,
     ShipmentRead,
     ShipmentUpload,
     SoapOperation,
@@ -99,7 +100,7 @@ async def _execute(
         if evidence.position == len(definition.steps)
         else Outcome.CONTINUE
     )
-    if isinstance(step.operation, (BatchImport, CustomerPut)):
+    if isinstance(step.operation, (BatchImport, CustomerPut, ReportLookup)):
         return await imports.execute(
             sessions, settings, claim, step, evidence, success, event, outputs
         )

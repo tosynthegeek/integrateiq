@@ -3,7 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from integrateiq.connectors import http, postgres, sftp
+from integrateiq.connectors import http, postgres, sftp, sqlserver
 from integrateiq.modules.connections import service
 from integrateiq.modules.connections.service import ConnectionInfo, Patch
 from integrateiq.modules.identity.auth import CurrentUser, Session, tenant_access
@@ -118,6 +118,10 @@ async def test_connection(
         config = service.parse_config(version.config)
         # Release the database connection before DNS or external I/O.
         await session.commit()
+        if isinstance(config, sqlserver.SqlServerConfig):
+            return await sqlserver.Reporting(
+                config, tenant, request.app.state.settings
+            ).health_check()
         if isinstance(config, sftp.SftpConfig):
             return await sftp.Logistics(
                 config, tenant, request.app.state.settings

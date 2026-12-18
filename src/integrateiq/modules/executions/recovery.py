@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from integrateiq.connectors import customers, postgres, sftp
+from integrateiq.connectors import customers, postgres, sftp, sqlserver
 from integrateiq.connectors.http import HttpConfig
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
@@ -38,6 +38,7 @@ RESUMABLE = {
     "organization_disabled",
     "order_not_found",
     "ledger_entry_not_found",
+    "report_not_found",
     "shipment_not_found",
     "write_access_denied",
     "target_denied",
@@ -305,6 +306,8 @@ async def review(
                 )
             elif isinstance(config, postgres.PostgresConfig):
                 target = postgres.DESTINATION
+            elif isinstance(config, sqlserver.SqlServerConfig):
+                target = sqlserver.DESTINATION
             else:
                 target = sftp.DESTINATION
             if write.action in confirmed and target not in confirmed[write.action]:

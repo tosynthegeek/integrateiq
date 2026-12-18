@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS accounting.customers (
     name varchar(120) NOT NULL,
     PRIMARY KEY (organization_id, partition, customer_id)
 );
+CREATE INDEX IF NOT EXISTS customers_by_change
+    ON accounting.customers (organization_id, partition, updated_at, customer_id COLLATE "C");
 CREATE TABLE IF NOT EXISTS accounting.shipments (
     organization_id uuid NOT NULL,
     order_id varchar(64) NOT NULL,

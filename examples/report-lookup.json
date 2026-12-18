@@ -1,0 +1,20 @@
+{
+  "expected_revision": 0,
+  "definition": {
+    "trigger": {"type":"manual"},
+    "steps": [
+      {
+        "id": "report_lookup",
+        "connection_id": "22222222-2222-2222-2222-222222222222",
+        "connection_revision": 1,
+        "operation": {"type": "report_lookup"},
+        "mapping": {
+          "fields": {
+            "partition": {"from":"event.partition","required":true},
+            "customer_id": {"from":"event.customer_id","required":true}
+          }
+        }
+      }
+    ]
+  }
+}
