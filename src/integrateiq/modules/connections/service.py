@@ -1,20 +1,42 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, TypeAdapter
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from integrateiq.connectors.http import HttpConfig, validate_target
+from integrateiq.connectors import http, postgres
+from integrateiq.connectors.http import HttpConfig
+from integrateiq.connectors.postgres import PostgresConfig
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
 from integrateiq.modules.connections.models import Connection, ConnectionVersion
 
+type ConnectionConfig = HttpConfig | PostgresConfig
+parse_config = TypeAdapter(ConnectionConfig).validate_python
 
-class ConnectionInfo(HttpConfig):
+
+def validate_target(config: ConnectionConfig, tenant: UUID, settings: Settings) -> None:
+    if isinstance(config, PostgresConfig):
+        postgres.validate_target(config, tenant, settings)
+    else:
+        http.validate_target(config, tenant, settings)
+
+
+class HttpInfo(HttpConfig):
     id: UUID
     revision: int
     enabled: bool
+
+
+class PostgresInfo(PostgresConfig):
+    id: UUID
+    revision: int
+    enabled: bool
+
+
+type ConnectionInfo = HttpInfo | PostgresInfo
+parse_info = TypeAdapter(ConnectionInfo).validate_python
 
 
 class Patch(BaseModel):
@@ -59,7 +81,7 @@ async def load(
 
 
 def describe(connection: Connection, version: ConnectionVersion) -> ConnectionInfo:
-    return ConnectionInfo.model_validate(
+    return parse_info(
         {
             **version.config,
             "id": connection.id,
@@ -90,7 +112,7 @@ async def list_connections(
 def record_revision(
     session: AsyncSession,
     connection: Connection,
-    config: HttpConfig,
+    config: ConnectionConfig,
     actor_id: UUID,
     correlation_id: UUID,
     changed: list[str],
@@ -123,7 +145,7 @@ async def register(
     organization_id: UUID,
     actor_id: UUID,
     correlation_id: UUID,
-    config: HttpConfig,
+    config: ConnectionConfig,
     settings: Settings,
 ) -> ConnectionInfo:
     validate_target(config, organization_id, settings)
@@ -158,7 +180,7 @@ async def revise(
     enabled = changes.pop("enabled", connection.enabled)
     if enabled is None:
         raise ValueError("Invalid enabled flag")
-    config = HttpConfig.model_validate({**prior.config, **changes})
+    config = parse_config({**prior.config, **changes})
     changed = [
         key
         for key, value in config.model_dump().items()
@@ -178,14 +200,14 @@ async def revise(
     )
 
 
-async def validate_http_revisions(
+async def validate_revisions(
     session: AsyncSession,
     organization_id: UUID,
     references: set[tuple[UUID, int, str]],
     settings: Settings,
     *,
     lock: bool,
-) -> dict[tuple[UUID, int], HttpConfig]:
+) -> dict[tuple[UUID, int], ConnectionConfig]:
     """Check all pins in one tenant-scoped query without contacting partners."""
     query = (
         select(ConnectionVersion)
@@ -205,7 +227,7 @@ async def validate_http_revisions(
         raise MissingConnection
     configs = {}
     for version in versions:
-        target = HttpConfig.model_validate(version.config)
+        target = parse_config(version.config)
         if (version.connection_id, version.revision, target.protocol) not in references:
             raise MissingConnection
         validate_target(target, organization_id, settings)
@@ -213,30 +235,15 @@ async def validate_http_revisions(
     return configs
 
 
-async def enabled_http_revision(
+async def enabled_revision(
     session: AsyncSession,
     organization_id: UUID,
-    connection_id: UUID,
-    revision: int,
+    pin: tuple[UUID, int, str],
     settings: Settings,
-    protocol: str,
-) -> HttpConfig:
-    """Hold a shared lock on the live switch through the attempt intent commit."""
-    config = await session.scalar(
-        select(ConnectionVersion.config)
-        .join(Connection)
-        .where(
-            ConnectionVersion.organization_id == organization_id,
-            ConnectionVersion.connection_id == connection_id,
-            ConnectionVersion.revision == revision,
-            Connection.enabled.is_(True),
-        )
-        .with_for_update(read=True, of=Connection)
+) -> ConnectionConfig:
+    """Keep the enabled switch locked through the committed attempt intent."""
+    configs = await validate_revisions(
+        session, organization_id, {pin}, settings, lock=True
     )
-    if config is None:
-        raise MissingConnection
-    target = HttpConfig.model_validate(config)
-    if target.protocol != protocol:
-        raise MissingConnection
-    validate_target(target, organization_id, settings)
-    return target
+    connection_id, revision, _ = pin
+    return configs[connection_id, revision]

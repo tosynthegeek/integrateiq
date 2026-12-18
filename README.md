@@ -3,12 +3,12 @@
 IntegrateIQ is a multi-tenant integration and workflow orchestration project.
 The current increment provides a FastAPI application, PostgreSQL storage,
 local authentication, organization-scoped permissions, an audit trail,
-versioned REST and SOAP connections, a declarative mapping engine, workflow drafts
+versioned REST, SOAP and PostgreSQL connections, declarative mappings, drafts
 with fixture previews and immutable publication, and durable submission
 through manual requests and signed webhooks. A separate worker publishes
 pending work to the local PostgreSQL queue or Azure Service Bus, verifies
-payments and creates ERP purchase orders. It reconciles uncertain writes by
-looking up the original order. The [React dashboard](#run-the-execution-dashboard)
+payments, creates ERP purchase orders and records them in a separate accounting
+database. It reconciles uncertain writes by looking up the original order. The [React dashboard](#run-the-execution-dashboard)
 submits manual payment checks and shows execution and attempt history.
 The API supports audited cancellation, same-version resume and linked replay.
 Production identity integration is planned for a later phase.
@@ -83,6 +83,8 @@ Environment variables take precedence over the file.
 | `DATABASE_URL` | SQLAlchemy `postgresql+asyncpg` URL for the API and Alembic. Defaults to the local Compose database on 127.0.0.1 port 55432. |
 | `REST_ALLOWED_ORIGINS` | JSON list of exact origins. Defaults to empty. The Compose API permits only the payment simulator. |
 | `SOAP_ALLOWED_ORIGINS` | JSON list of exact SOAP origins. Defaults to empty. Compose approves only the ERP simulator. |
+| `ACCOUNTING_HOST` | The host process uses `127.0.0.1` on port 55433. Compose uses `external-postgres` on port 5432. |
+| `LOCAL_POSTGRES_CREDENTIALS` | Development and test passwords keyed by organization ID and secret reference. Defaults to empty. The demo grants North Store the `ledger` reference. |
 | `LOCAL_REST_CREDENTIALS` | Development-only HTTP credentials for REST and SOAP. JSON mapping from organization ID to named credentials. Each has an `origin`, `auth_type` and secret `value`. Defaults to an empty object. |
 
 Compose credentials are for local development and tests only. Changing
@@ -333,6 +335,65 @@ supply XML or contract URLs. A standalone lookup maps only `PurchaseOrderID`
 from `event.order_id`. Its preview fixture includes all four order fields and
 the ERP's `Reference`. This version supports HTTP authentication. WS-Security
 and additional partner contracts remain future work.
+
+## Record an order in external PostgreSQL
+
+The demo uses a second PostgreSQL 18 service with its own credentials,
+database and volume. The platform database remains on port 55432.
+[The accounting schema](simulators/accounting.sql) initializes once on the
+first start of the external volume. Platform migrations never touch it.
+
+```sh
+docker compose up -d --build --wait api payment-rest erp-soap external-postgres
+docker compose exec -T api python - < tests/smoke_accounting.py
+docker compose up -d --build worker
+```
+
+The smoke test submits the same synthetic entry twice and checks that both
+responses and the lookup have the same reference. For host Python, set
+`ACCOUNTING_HOST` and `LOCAL_POSTGRES_CREDENTIALS` as in `.env.example` on
+both the API and worker.
+
+1. Follow the [SOAP walkthrough](#create-a-purchase-order-through-soap) to set
+   up North Store's payment and ERP connections.
+2. As `demo-alex`, send `POST /api/v1/connections` with
+   `{"name":"Ledger","protocol":"postgresql","target":"accounting","secret_ref":"ledger"}`.
+   Check the connection with `POST /api/v1/connections/{id}/test`.
+   The probe inspects the expected SQL types and read access without writing.
+3. Create a new workflow from the [order draft](examples/order-workflow.json).
+   Append [the accounting step](examples/accounting-step.json) to
+   `definition.steps`. Replace all three connection IDs and pin their revisions.
+4. Save and preview with [the order fixture](examples/order-preview.json).
+   The third step should show `12500` minor units and a placeholder ERP
+   reference. Preview uses fixtures only. Publish and submit the event with
+   a fresh order ID, then inspect the timeline.
+5. Submit the same event with a different submission key. Payment is checked
+   again. The ERP and accounting steps should show `reuse`. A replay preview
+   lists both possible writes in order, `create_purchase_order` then
+   `record_accounting`.
+
+The connector binds all values to fixed statements. The lookup operation
+`{"type":"sql_lookup","resource":"order_ledger","key":"order_id"}` takes only
+a required `order_id` mapped from `event.order_id`. It reads at most one
+row for the current organization in a read-only transaction. For a lookup
+preview, provide the entry's five fields and a UUID `reference` under the
+lookup step's fixture key.
+
+A write requires a verified payment and a confirmed, unconditional ERP
+create. Amounts use integer USD cents. The transaction inserts once per
+organization and order ID, then reads back and compares every business
+field before committing. A repeat with different content fails without
+changing the saved entry. A lost commit reply triggers a lookup using the
+original order ID. An inconclusive lookup stops the workflow for review.
+
+Each operation opens one short-lived external connection with a 1–10 second
+timeout. This keeps credentials and transaction state isolated at the cost
+of a connection handshake per operation. The demo role can read and insert
+ledger rows. It cannot update or delete them. The worker sets the tenant
+inside each transaction for the row-level policy and also filters by tenant.
+This shared test role trusts the worker to set the tenant correctly. Its
+local passwords and non-TLS connection are limited to development and test.
+Production authentication and TLS belong to the Azure deployment work.
 
 ## Run the execution dashboard
 
@@ -745,11 +806,11 @@ exercise migrations and constraints, then remove that database. They ignore
 the application's `DATABASE_URL`. Run `uv run --locked pytest -m "not integration"`
 for the checks that work without Docker.
 
-To include the worker CLI and purchase order tests against both simulators, run
+To include payment, purchase order and accounting integration tests, run
 
 ```sh
-docker compose up -d --build --wait payment-rest erp-soap
-TEST_PAYMENT_SIMULATOR=1 TEST_ERP_SIMULATOR=1 uv run --locked pytest
+docker compose up -d --build --wait payment-rest erp-soap external-postgres
+TEST_ACCOUNTING_SIMULATOR=1 TEST_PAYMENT_SIMULATOR=1 TEST_ERP_SIMULATOR=1 uv run --locked pytest
 ```
 
 ### Frontend and browser checks
@@ -778,7 +839,7 @@ port 15173. Browser screenshots are written to the ignored
 
 Local development and CI use PostgreSQL 18. Azure Database for PostgreSQL
 Flexible Server is the planned deployment target with the same migration history.
-External PostgreSQL and SQL Server connections will use separate credentials.
+External PostgreSQL uses separate credentials. SQL Server support is planned.
 
 A user is identified by issuer and subject. Each organization assigns that user
 one role through a membership. Tenant-owned records that reference a member

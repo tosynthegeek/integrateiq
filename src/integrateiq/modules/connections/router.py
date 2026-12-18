@@ -3,7 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from integrateiq.connectors import http
+from integrateiq.connectors import http, postgres
 from integrateiq.modules.connections import service
 from integrateiq.modules.connections.service import ConnectionInfo, Patch
 from integrateiq.modules.identity.auth import CurrentUser, Session, tenant_access
@@ -31,7 +31,7 @@ async def connections(
 
 @router.post("", status_code=201)
 async def create_connection(
-    config: http.HttpConfig,
+    config: service.ConnectionConfig,
     tenant: WriteTenant,
     user: CurrentUser,
     session: Session,
@@ -115,9 +115,13 @@ async def test_connection(
         )
         if not connection.enabled:
             raise HTTPException(409, "Connection disabled")
-        config = http.HttpConfig.model_validate(version.config)
+        config = service.parse_config(version.config)
         # Release the database connection before DNS or external I/O.
         await session.commit()
+        if isinstance(config, postgres.PostgresConfig):
+            return await postgres.Accounting(
+                config, tenant, request.app.state.settings
+            ).health_check()
         return await http.health_check(config, tenant, request.app.state.settings)
     except service.MissingConnection:
         raise HTTPException(404, "Connection not found") from None

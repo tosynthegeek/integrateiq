@@ -14,7 +14,7 @@ from integrateiq.connectors.soap import NotConnected, Order, Orders
 from integrateiq.core.config import Settings
 from integrateiq.modules.connections.service import (
     MissingConnection,
-    enabled_http_revision,
+    enabled_revision,
 )
 from integrateiq.modules.executions import progress, service, writes
 from integrateiq.modules.executions.effects import Intent
@@ -89,14 +89,8 @@ async def execute(
         model, body = prepared
 
         async def connect(session: AsyncSession) -> Orders:
-            config = await enabled_http_revision(
-                session,
-                tenant,
-                step.connection_id,
-                step.connection_revision,
-                settings,
-                "soap",
-            )
+            config = await enabled_revision(session, tenant, step.pin, settings)
+            assert isinstance(config, http.HttpConfig)
             return Orders(config, tenant, settings)
 
         if isinstance(model, Order):

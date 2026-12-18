@@ -7,10 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from integrateiq.connectors import order_xml
+from integrateiq.connectors import postgres
+from integrateiq.connectors.http import HttpConfig
 from integrateiq.core.config import Settings
 from integrateiq.modules.audit.models import AuditEvent
-from integrateiq.modules.connections.service import validate_http_revisions
+from integrateiq.modules.connections.service import validate_revisions
 from integrateiq.modules.executions import orders, service
 from integrateiq.modules.executions.models import (
     BusinessEffect,
@@ -24,7 +25,6 @@ from integrateiq.modules.mapping.contracts import validate_record
 from integrateiq.modules.workflows.models import WorkflowVersion
 from integrateiq.modules.workflows.schemas import (
     Definition,
-    SoapOperation,
     Webhook,
     WorkflowStep,
 )
@@ -36,6 +36,7 @@ RESUMABLE = {
     "connection_unavailable",
     "organization_disabled",
     "order_not_found",
+    "ledger_entry_not_found",
     "target_denied",
     "invalid_response",
     "invalid_soap_response",
@@ -187,13 +188,12 @@ def _writes(steps: list[WorkflowStep]) -> list[Write]:
     return [
         Write(
             step_id=step.id,
-            action=step.operation.action,
+            action=action,
             connection_id=step.connection_id,
             connection_revision=step.connection_revision,
         )
         for step in steps
-        if isinstance(step.operation, SoapOperation)
-        and step.operation.action == order_xml.CREATE
+        if (action := step.write_action) is not None
     ]
 
 
@@ -259,41 +259,34 @@ async def review(
     event = await load_event(receipt, settings)
     for step in steps:
         validate_record(event, step.mapping.source_schema, "source")
-    configs = await validate_http_revisions(
-        session,
-        tenant,
-        {
-            (
-                step.connection_id,
-                step.connection_revision,
-                "soap" if isinstance(step.operation, SoapOperation) else "rest",
-            )
-            for step in steps
-        },
-        settings,
-        lock=lock,
+    configs = await validate_revisions(
+        session, tenant, {step.pin for step in steps}, settings, lock=lock
     )
     writes = _writes(steps)
     if mode == "replay" and writes:
-        # A changed host could bypass deduplication after a successful write.
-        confirmed = set(
-            await session.scalars(
-                select(BusinessEffect.destination_id)
-                .join(StepAttempt)
-                .where(
-                    BusinessEffect.organization_id == tenant,
-                    BusinessEffect.status == "confirmed",
-                    StepAttempt.execution_id.in_(family),
-                    BusinessEffect.operation == order_xml.CREATE,
-                )
+        # A changed destination could bypass deduplication. Compare like operations.
+        rows = await session.execute(
+            select(BusinessEffect.operation, BusinessEffect.destination_id)
+            .join(StepAttempt)
+            .where(
+                BusinessEffect.organization_id == tenant,
+                BusinessEffect.status == "confirmed",
+                StepAttempt.execution_id.in_(family),
             )
+            .distinct()
         )
-        if confirmed and any(
-            orders.destination_id(configs[w.connection_id, w.connection_revision])
-            not in confirmed
-            for w in writes
-        ):
-            raise Conflict
+        confirmed: dict[str, set[UUID]] = {}
+        for action, destination in rows:
+            confirmed.setdefault(action, set()).add(destination)
+        for write in writes:
+            config = configs[write.connection_id, write.connection_revision]
+            target = (
+                orders.destination_id(config)
+                if isinstance(config, HttpConfig)
+                else postgres.DESTINATION
+            )
+            if write.action in confirmed and target not in confirmed[write.action]:
+                raise Conflict
     return Review(
         mode=mode,
         target_version=target_version,

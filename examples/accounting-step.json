@@ -1,0 +1,15 @@
+{
+  "id": "record_accounting",
+  "connection_id": "22222222-2222-2222-2222-222222222222",
+  "connection_revision": 1,
+  "operation": {"type": "sql_upsert", "resource": "order_ledger", "key": "order_id"},
+  "mapping": {
+    "fields": {
+      "order_id": {"from": "event.order_id", "required": true},
+      "payment_id": {"from": "event.payment_id", "required": true},
+      "amount_minor": {"from": "event.total_minor", "required": true},
+      "currency": {"from": "event.currency", "required": true},
+      "erp_reference": {"from": "steps.create_purchase_order.output.external_reference", "required": true}
+    }
+  }
+}

@@ -13,6 +13,8 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from integrateiq.connectors.base import ProbeResult as ProbeResult
+from integrateiq.connectors.base import TargetDenied as TargetDenied
 from integrateiq.core.config import RestCredential, Settings
 
 SOAP_SIMULATORS = {"http://127.0.0.1:18081", "http://erp-soap:8080"}
@@ -37,15 +39,6 @@ class HttpConfig(BaseModel):
         if (self.auth_type == "none") != (self.secret_ref is None):
             raise ValueError("Authentication requires a matching secret reference")
         return self
-
-
-class TargetDenied(Exception):
-    pass
-
-
-class ProbeResult(BaseModel):
-    healthy: bool
-    reason: Literal["ok", "timeout", "unreachable", "redirect", "upstream_error"]
 
 
 def validate_target(

@@ -34,12 +34,14 @@ jobs:
       - run: docker compose run --rm api alembic upgrade head
       - run: uv run --locked alembic check
       - run: docker compose run --rm worker python -m integrateiq.workers --once
-      - run: docker compose up -d --wait --wait-timeout 60 api payment-rest erp-soap
+      - run: docker compose up -d --wait --wait-timeout 60 api payment-rest erp-soap external-postgres
       - run: docker compose exec -T api python - < tests/smoke_runtime.py
       - run: docker compose exec -T api python - < tests/smoke_payments.py
       - run: docker compose exec -T api python - < tests/smoke_orders.py
+      - run: docker compose exec -T api python - < tests/smoke_accounting.py
       - run: uv run --locked pytest
         env:
+          TEST_ACCOUNTING_SIMULATOR: "1"
           TEST_ERP_SIMULATOR: "1"
           TEST_PAYMENT_SIMULATOR: "1"
           TEST_DASHBOARD: "1"

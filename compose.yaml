@@ -8,6 +8,8 @@ services:
       LOCAL_AUTH_TOKENS:
       LOCAL_WEBHOOK_ENDPOINTS:
       LOCAL_STORAGE_PATH: /app/.local/storage
+      ACCOUNTING_HOST: external-postgres
+      LOCAL_POSTGRES_CREDENTIALS: '{"364a72f0-a6ff-5ec8-a62e-c252dd170891":{"ledger":"ledger-local-only"}}'
       SOAP_ALLOWED_ORIGINS: '["http://erp-soap:8080"]'
       REST_ALLOWED_ORIGINS: '["http://payment-rest:8080"]'
       DATABASE_URL: postgresql+asyncpg://integrateiq:localdev@postgres:5432/integrateiq
@@ -25,6 +27,8 @@ services:
     command: ["python", "-m", "integrateiq.workers"]
     environment:
       APP_ENV: development
+      ACCOUNTING_HOST: external-postgres
+      LOCAL_POSTGRES_CREDENTIALS: '{"364a72f0-a6ff-5ec8-a62e-c252dd170891":{"ledger":"ledger-local-only"}}'
       SOAP_ALLOWED_ORIGINS: '["http://erp-soap:8080"]'
       REST_ALLOWED_ORIGINS: '["http://payment-rest:8080"]'
       LOCAL_STORAGE_PATH: /app/.local/storage
@@ -66,6 +70,24 @@ services:
       timeout: 5s
       retries: 6
 
+  external-postgres:
+    image: postgres:18
+    profiles: ["demo"]
+    environment:
+      POSTGRES_USER: accounting_owner
+      POSTGRES_PASSWORD: owner-local-only
+      POSTGRES_DB: accounting
+    ports:
+      - "127.0.0.1:55433:5432"
+    volumes:
+      - accounting_data:/var/lib/postgresql
+      - ./simulators/accounting.sql:/docker-entrypoint-initdb.d/accounting.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "accounting_owner", "-d", "accounting"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   postgres:
     image: postgres:18
     environment:
@@ -86,3 +108,4 @@ volumes:
   postgres_data:
   input_data:
   erp_data:
+  accounting_data:

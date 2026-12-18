@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from integrateiq.connectors import order_xml, postgres
 from integrateiq.connectors.soap import Order, OrderId, OrderReceipt
 from integrateiq.modules.mapping.rules import MappingPlan, Rule, StepRules
 
@@ -42,25 +43,53 @@ class SoapOperation(Rule):
     contract: Literal["orders-v1"]
 
 
+class LedgerOperation(Rule):
+    type: Literal["sql_lookup", "sql_upsert"]
+    resource: Literal["order_ledger"]
+    key: Literal["order_id"]
+
+
 class WorkflowStep(StepRules):
     connection_id: UUID = Field(strict=False)
     connection_revision: int = Field(ge=1, le=2147483647)
-    operation: PaymentLookup | SoapOperation = Field(discriminator="type")
+    operation: PaymentLookup | SoapOperation | LedgerOperation = Field(
+        discriminator="type"
+    )
+
+    @property
+    def pin(self) -> tuple[UUID, int, str]:
+        protocol = "rest"
+        if isinstance(self.operation, SoapOperation):
+            protocol = "soap"
+        elif isinstance(self.operation, LedgerOperation):
+            protocol = "postgresql"
+        return self.connection_id, self.connection_revision, protocol
+
+    @property
+    def write_action(self) -> str | None:
+        if (
+            isinstance(self.operation, SoapOperation)
+            and self.operation.action == order_xml.CREATE
+        ):
+            return order_xml.CREATE
+        if self.operation.type == "sql_upsert":
+            return postgres.UPSERT
+        return None
 
     @model_validator(mode="after")
     def validate_parameters(self) -> Self:
         fields = self.mapping.fields
-        if isinstance(self.operation, SoapOperation):
-            create = self.operation.action == "CreatePurchaseOrder"
-            required = Order.model_fields if create else OrderId.model_fields
-            if set(fields) != set(required) or any(
+        if isinstance(self.operation, (SoapOperation, LedgerOperation)):
+            if isinstance(self.operation, SoapOperation):
+                model = Order if self.write_action else OrderId
+            else:
+                model = postgres.Entry if self.write_action else postgres.LedgerKey
+            if set(fields) != set(model.model_fields) or any(
                 not rule.required or rule.items for rule in fields.values()
             ):
-                raise ValueError(
-                    "SOAP operation requires the exact scalar order fields"
-                )
-            if create and self.assertions:
-                raise ValueError("Write proof is enforced by the order contract")
+                raise ValueError("Operation requires the exact scalar contract fields")
+            if self.write_action and self.assertions:
+                raise ValueError("Write proof is enforced by the destination contract")
             return self
         if (
             set(fields) != {"payment_id"}
@@ -76,15 +105,23 @@ class Definition(MappingPlan[WorkflowStep]):
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
 
     @model_validator(mode="after")
-    def payment_before_order(self) -> Self:
+    def validate_write_dependencies(self) -> Self:
         verified = False
+        order_references: set[str] = set()
         for step in self.steps:
             if isinstance(step.operation, PaymentLookup):
                 verified |= step.when is None
-            elif step.operation.action == "CreatePurchaseOrder" and not verified:
-                raise ValueError(
-                    "An unconditional payment verification must precede order creation"
-                )
+            elif step.write_action == order_xml.CREATE:
+                if not verified:
+                    raise ValueError(
+                        "An unconditional payment check must precede order creation"
+                    )
+                if step.when is None:
+                    order_references.add(f"steps.{step.id}.output.external_reference")
+            elif step.write_action == postgres.UPSERT:
+                reference = step.mapping.fields["erp_reference"]
+                if reference.source not in order_references or reference.transform:
+                    raise ValueError("Accounting requires the confirmed ERP reference")
         return self
 
 
@@ -113,13 +150,17 @@ class PaymentOutput(PaymentInput):
 
 class DryRun(Revision):
     event: dict[str, Any]
-    fixtures: dict[str, PaymentOutput | OrderReceipt] = Field(max_length=100)
+    fixtures: dict[str, PaymentOutput | OrderReceipt | postgres.Record] = Field(
+        max_length=100
+    )
 
 
 class PreviewStep(BaseModel):
     id: str
     status: Literal["passed", "skipped"]
-    mapped_input: PaymentInput | Order | OrderId | None = None
+    mapped_input: (
+        PaymentInput | Order | OrderId | postgres.Entry | postgres.LedgerKey | None
+    ) = None
 
 
 class Summary(BaseModel):
