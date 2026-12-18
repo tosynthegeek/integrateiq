@@ -52,6 +52,21 @@ class Settings(BaseSettings):
     service_bus_queue: str = Field(
         default="executions", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,128}$"
     )
+    ai_backend: Literal["disabled", "fixture", "azure"] = "disabled"
+    retrieval_backend: Literal["postgres", "azure"] = "postgres"
+    azure_openai_endpoint: str | None = Field(
+        default=None, pattern=r"^https://[a-z0-9-]+\.openai\.azure\.com/?$"
+    )
+    azure_openai_chat_deployment: str | None = Field(
+        default=None, pattern=r"^[a-zA-Z0-9_.-]{1,80}$"
+    )
+    azure_openai_embedding_deployment: str | None = Field(
+        default=None, pattern=r"^[a-zA-Z0-9_.-]{1,80}$"
+    )
+    azure_search_endpoint: str | None = Field(
+        default=None, pattern=r"^https://[a-z0-9-]+\.search\.windows\.net/?$"
+    )
+    azure_search_index: str | None = Field(default=None, pattern=r"^[a-z0-9-]{2,128}$")
     auth_backend: Literal["disabled", "local_dev", "entra"] = "disabled"
     entra: EntraConfig | None = None
     local_auth_tokens: dict[str, SecretStr] = Field(default_factory=dict)
@@ -78,6 +93,19 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_environment(self) -> Self:
         local = self.app_env in {"development", "test"}
+        if self.ai_backend == "fixture" and not local:
+            raise ValueError("Fixture diagnosis requires development or test")
+        if self.ai_backend == "azure" and not (
+            self.azure_openai_endpoint and self.azure_openai_chat_deployment
+        ):
+            raise ValueError("Azure diagnosis requires an endpoint and chat deployment")
+        if self.retrieval_backend == "azure" and not (
+            self.ai_backend == "azure"
+            and self.azure_search_endpoint
+            and self.azure_search_index
+            and self.azure_openai_embedding_deployment
+        ):
+            raise ValueError("Azure retrieval requires Azure AI, index and embeddings")
         if self.broker_backend == "emulator" and not local:
             raise ValueError("The Service Bus emulator requires development or test")
         if self.broker_backend == "service_bus" and not self.service_bus_namespace:

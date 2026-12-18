@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from integrateiq.core.config import Settings
 from integrateiq.core.http import install_http_handlers
 from integrateiq.infrastructure.database import create_engine, is_ready
+from integrateiq.modules.assistant.documents import router as documents_router
+from integrateiq.modules.assistant.router import router as diagnosis_router
 from integrateiq.modules.audit.router import router as audit_router
 from integrateiq.modules.connections.router import router as connections_router
 from integrateiq.modules.executions.dead_letters import router as dead_letters_router
@@ -40,6 +42,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.active_probes = set()
     if config.auth_backend == "entra" and config.entra:
         app.state.entra = Verifier(config.entra)
+    app.include_router(documents_router)
+    app.include_router(diagnosis_router)
     app.include_router(audit_router)
     install_http_handlers(app)
     app.include_router(identity_router)

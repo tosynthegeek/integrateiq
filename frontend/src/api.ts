@@ -130,7 +130,7 @@ export class ApiError extends Error {
 }
 
 export function client(token: string, tenant?: string) {
-  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async function fetchResponse(path: string, init: RequestInit): Promise<Response> {
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${token}`);
     if (tenant) headers.set("X-Organization-ID", tenant);
@@ -144,10 +144,16 @@ export function client(token: string, tenant?: string) {
       signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
     });
     if (!response.ok) throw new ApiError(response.status);
-    return response.json();
+    return response;
+  }
+  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return (await fetchResponse(path, init)).json();
   }
   return {
     tenant,
+    revokeDocument: async (id: string, version: number) => {
+      await fetchResponse(`documents/${id}?expected_version=${version}`, { method: "DELETE" });
+    },
     get: <T>(path: string, signal: AbortSignal) => request<T>(path, { signal }),
     send: <T>(path: string, body?: unknown, method = "POST", extra: Record<string, string> = {}) =>
       request<T>(path, {

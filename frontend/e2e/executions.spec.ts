@@ -67,6 +67,13 @@ test("operator confirms a check, safely retries a lost reply and inspects saniti
   await expect(page.locator(".metrics")).toContainText("50.0%");
   await incident.getByText("View evidence").click();
   await expect(incident).toContainText("HTTP 200");
+  page.once("dialog", (d) => d.accept());
+  await incident.getByRole("button", { name: "Request diagnosis" }).click();
+  const diagnosis = incident.getByRole("region", { name: "Diagnosis" });
+  await expect(diagnosis).toContainText("Insufficient evidence");
+  await diagnosis.locator("summary").click();
+  await expect(diagnosis).toContainText("attempt:");
+  await expect(diagnosis).not.toContainText(/pay-002|12500|test-secret/);
   await page.screenshot({ path: "test-results/incidents.png", fullPage: true });
   await incident.getByRole("button", { name: "Acknowledge" }).click();
   await expect(incident).toContainText("Acknowledged");
@@ -303,4 +310,28 @@ test("operator can submit events but cannot edit workflows or connections", asyn
   await expect(page.getByLabel("Published workflow")).toBeVisible();
   await expect(page.getByLabel("Workflow name")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Connections|Settings/ })).toHaveCount(0);
+});
+
+test("admin can replace and revoke approved references", async ({ page }) => {
+  await signIn(page, "alex");
+  const org = page.getByLabel("Organization");
+  await org.selectOption({ label: "North Store" });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Documents").click();
+  page.on("dialog", (d) => d.accept());
+  await page.getByLabel("Document title").fill("Support guide");
+  await page.getByLabel("Reference text").fill("Payment verification checks");
+  await button("Approve and index").click();
+  await expect(page.getByText("Support guide · v1", { exact: true })).toBeVisible();
+  await page.getByLabel("Search documents").fill("payment");
+  await button("Search").click();
+  await expect(page.locator("pre")).toContainText("Payment verification");
+  await button("Replace").click();
+  await page.getByLabel("Reference text").fill("Payment read guide");
+  await button("Approve and index").click();
+  await expect(page.locator("pre")).toContainText("Payment read guide");
+  await button("Revoke").click();
+  await expect(page.getByText("No matching references")).toBeVisible();
+  await org.selectOption({ label: "South Store" });
+  await expect(button("Documents")).toHaveCount(0);
 });

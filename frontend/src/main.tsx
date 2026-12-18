@@ -8,6 +8,7 @@ import { ApiError, client } from "./api";
 import { initialize, type Login, type Session, signIn } from "./auth";
 import { Connections } from "./Connections";
 import { Dashboard } from "./Dashboard";
+import { Documents } from "./Diagnostics";
 import { label } from "./format";
 import { Incidents } from "./Incidents";
 import { Overview, Settings } from "./Management";
@@ -94,6 +95,7 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
   const props = { api, membership };
   const tabs = ["Overview", "Executions", "Incidents", "Reconciliation", "Operations"];
   if (membership.permissions.includes("workflows:run")) tabs.splice(1, 0, "Workflows");
+  if (membership.permissions.includes("incidents:diagnose")) tabs.push("Documents");
   if (membership.permissions.includes("connections:manage")) tabs.push("Connections");
   if (membership.permissions.includes("organization:manage")) tabs.push("Settings");
   const visible = tabs.includes(tab) ? tab : "Executions";
@@ -156,7 +158,9 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
           </button>
         ))}
       </nav>
-      {visible === "Overview" ? (
+      {visible === "Documents" ? (
+        <Documents {...props} key={org} />
+      ) : visible === "Overview" ? (
         <Overview {...props} key={org} />
       ) : visible === "Connections" ? (
         <Connections key={org} {...props} />

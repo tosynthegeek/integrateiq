@@ -14,6 +14,7 @@ from workflow_helpers import FIRST, save, setup_draft, setup_orders
 
 from integrateiq.core.config import Settings
 from integrateiq.main import create_app
+from integrateiq.workers import diagnostics
 from integrateiq.workers.__main__ import run
 
 
@@ -33,6 +34,7 @@ async def test_dashboard(
     orders_url, orders = await setup_orders(client, app_settings)
     await save(client, orders_url, orders)
     assert (await client.post(orders_url + "/publish", json=FIRST)).status_code == 200
+    app_settings.ai_backend = "fixture"
     app = create_app(app_settings)
     extra = {}
     spec = "executions.spec.ts"
@@ -52,6 +54,7 @@ async def test_dashboard(
         async with asyncio.TaskGroup() as group:
             group.create_task(server.serve(sockets=[sock]))
             worker = group.create_task(run(app_settings, once=False))
+            diagnostic = group.create_task(diagnostics.run(app_settings, once=False))
             try:
                 process = await asyncio.create_subprocess_exec(
                     "npm",
@@ -66,3 +69,4 @@ async def test_dashboard(
             finally:
                 server.should_exit = True
                 worker.cancel()
+                diagnostic.cancel()

@@ -1,0 +1,5 @@
+{
+  "title": "ERP contract review",
+  "content": "For a SOAP contract mismatch compare the approved schema with the published mapping. Confirm the business meaning of new fields with the ERP owner and test with synthetic fixtures. Check prior delivery evidence before planning recovery.",
+  "approved": true
+}

@@ -4,6 +4,7 @@ services:
     profiles: ["app"]
     environment:
       APP_ENV: development
+      AI_BACKEND: ${AI_BACKEND:-disabled}
       AUTH_BACKEND: ${AUTH_BACKEND:-disabled}
       ENTRA:
       LOCAL_AUTH_TOKENS:
@@ -22,6 +23,18 @@ services:
     volumes:
       - sftp_keys:/app/.local/sftp-keys:ro
       - input_data:/app/.local/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  diagnostics:
+    build: .
+    profiles: ["diagnostics"]
+    command: ["python", "-m", "integrateiq.workers.diagnostics"]
+    environment:
+      APP_ENV: development
+      AI_BACKEND: ${AI_BACKEND:-disabled}
+      DATABASE_URL: postgresql+asyncpg://integrateiq:localdev@postgres:5432/integrateiq
     depends_on:
       postgres:
         condition: service_healthy

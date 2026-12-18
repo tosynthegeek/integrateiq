@@ -26,7 +26,8 @@ The API supports audited cancellation, same-version resume and linked replay.
 Operators can [request a repair or corrected execution](#approve-a-repair-or-correction)
 from the incident dashboard. The [Operations tab](#manage-access-and-dead-letters)
 shows delivery failures and lets admins manage access and redrive eligible messages.
-[Microsoft Entra sign-in](#configure-microsoft-entra-sign-in) is optional.
+[Microsoft Entra sign-in](#configure-microsoft-entra-sign-in) and
+[cited incident diagnosis](#diagnose-an-incident) are optional.
 
 ## Run the signed order demo
 
@@ -133,6 +134,8 @@ Environment variables take precedence over the file.
 | `BROKER_BACKEND` | Worker transport. Defaults to `local` (PostgreSQL). Choose `emulator` for host Python with the loopback emulator or `service_bus` for Azure. |
 | `SERVICE_BUS_QUEUE` | Queue name for the emulator or Azure. Defaults to `executions`. |
 | `SERVICE_BUS_NAMESPACE` | Required for `service_bus`. Supply the namespace name without a domain or connection string. |
+| `AI_BACKEND` | Defaults to `disabled`. Choose `fixture` in development or tests, or `azure` for managed-identity inference. |
+| `RETRIEVAL_BACKEND` | Defaults to `postgres` keyword retrieval. The `azure` option requires Azure AI Search and Azure embeddings. |
 | `AUTH_BACKEND` | Defaults to `disabled`, so protected routes reject all credentials. Use `local_dev` only in development or test, or `entra` for Microsoft sign-in. |
 | `ENTRA` | JSON with the directory, API and SPA application IDs. Required for `entra`. |
 | `LOCAL_AUTH_TOKENS` | JSON object mapping synthetic user subjects to distinct bearer tokens. Defaults to an empty object. |
@@ -643,7 +646,7 @@ curl -i "http://127.0.0.1:8000/api/v1/workflows/$WORKFLOW_ID/executions" \
 
 ### Call a published gateway
 
-Apply migration `0016` and restart the API and workers. Follow the payment
+Apply migration `0017` and restart the API and workers. Follow the payment
 publication steps with a new workflow and set `definition.trigger` to
 `{"type":"gateway"}`. Use its workflow UUID as the operation ID. Admins
 and operators can call one unconditional payment read or SOAP
@@ -997,7 +1000,7 @@ provide a cross-system snapshot or perform repairs.
 
 ## Triage incidents
 
-Upgrade PostgreSQL to migration `0016` and restart the API and workers.
+Upgrade PostgreSQL to migration `0017` and restart the API and workers.
 Incident collection begins with new terminal failures, exhausted retries,
 unknown outcomes and reconciliation findings. Existing history stays as-is.
 
@@ -1053,9 +1056,85 @@ Queue depth counts pending or retrying executions whose current dispatch
 is due. Lag measures the oldest due dispatch. Reconciliation lag measures
 the age of the oldest unfinished scan. Both lags are in seconds.
 
+## Diagnose an incident
+
+Apply migration `0017`. The API and diagnostic worker need the same settings.
+The normal integration worker, incident reporting and reconciliation operate
+independently. With local authentication already configured, run the following
+from the repository root for an offline demonstration.
+
+```sh
+AI_BACKEND=fixture docker compose up -d --build api diagnostics
+```
+
+1. In North Store as `demo-alex`, open **Documents**. Approve the title and
+   text in [the synthetic ERP guide](examples/contract-guide.json). Use only
+   reviewed plain text cleared for provider use. The API rejects several common
+   secret and email patterns. This check cannot identify all sensitive data.
+2. As an operator or admin, open **Incidents**, select a failure and choose
+   **Request diagnosis**. The dashboard polls while pending. Inspect the
+   hypothesis, confidence, next review step and sources. Weak or conflicting
+   evidence produces **Insufficient evidence**. The fixture uses deterministic
+   rules and consumes zero model tokens.
+3. Replace or revoke the guide. The old text leaves the local search index
+   immediately. Refreshing the incident hides the prior diagnosis. Request a
+   fresh review against the current references.
+
+Use the standard bearer and organization headers for these API routes.
+
+| Route under `/api/v1` | Behavior |
+| --- | --- |
+| `GET /documents` | Operators and admins list active versions with `after` and `limit`. |
+| `GET /documents/search?q=contract` | Search approved PostgreSQL passages, up to four matches. |
+| `POST /documents` | Admins submit `title`, `content` and `approved: true`. Maximum 24,576 characters in 768-character sections. |
+| `PUT /documents/{id}` | Replace the full text with approval and `expected_version`. Retain historical version metadata and the content digest. |
+| `DELETE /documents/{id}?expected_version=1` | Revoke a version. Membership changes and document actions are audited. |
+| `POST /incidents/{id}/diagnose` | Operators and admins submit `{"expected_revision":1}`. Returns 202 with the new or existing job. Disabled diagnosis returns 503. |
+| `GET /incidents/{id}/diagnosis` | Read the current status, citations, prompt version, deployment, elapsed milliseconds and token count. |
+
+The dedicated PostgreSQL queue deduplicates by incident revision, document
+corpus and provider configuration. Any document change invalidates all prior
+diagnoses for the organization. This favors simple revocation at the cost of
+extra requests for unrelated incidents. Admission allows ten new requests per
+organization per minute. Only one job per organization can run at once. The
+worker rechecks permissions and evidence before inference and publication.
+A lost lease or provider failure requires an explicit new request.
+
+The worker sends normalized incident and attempt metadata, change counts,
+bounded historical observations and approved excerpts. It excludes raw
+events, customer identifiers, logs, credential references and mapping values.
+The model selects a category, qualitative confidence and evidence IDs. The
+server validates citations against the retrieved set and supplies fixed
+review guidance. No model text can dispatch a workflow or authorize a change.
+A 15-second inference budget, 8 KiB evidence limit, one chat call and
+512 completion tokens bound each request. An optional search embedding adds
+one extra call. Indexing uses a separate worker and has separate provider costs.
+
+### Optional Azure adapters
+
+For an authorized environment use `AI_BACKEND=azure`, set
+`AZURE_OPENAI_ENDPOINT=https://<resource>.openai.azure.com` and supply
+`AZURE_OPENAI_CHAT_DEPLOYMENT` for a deployment supporting
+[structured outputs](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/structured-outputs?view=foundry-classic).
+Run `python -m integrateiq.workers.diagnostics` with a managed identity
+authorized for inference. Local Compose uses the offline profile.
+
+For [hybrid retrieval](https://learn.microsoft.com/en-us/azure/search/hybrid-search-how-to-query)
+set `RETRIEVAL_BACKEND=azure`, `AZURE_OPENAI_EMBEDDING_DEPLOYMENT`,
+`AZURE_SEARCH_ENDPOINT=https://<resource>.search.windows.net` and
+`AZURE_SEARCH_INDEX`. Use a dedicated index with a string key named `key`,
+a filterable string `tenant`, searchable string `content` and a searchable
+float collection `vector` matching the embedding dimensions. Run one separate
+`python -m integrateiq.workers.diagnostics --index` process with index write
+access. The diagnosis process needs read access. The indexer upserts versioned
+sections and removes retired ones asynchronously. Remote search ranks keys
+under a tenant filter. PostgreSQL verifies the active version and supplies
+the text. New text becomes available remotely after indexing. Each command
+supports `--once` for a single poll.
+
 ## Approve a repair or correction
 
-Apply migration `0016` and restart the API and execution workers together.
+Apply migration `0017` and restart the API and execution workers together.
 In **Incidents**, expand **View evidence** on an open or acknowledged
 occurrence. An operator or admin can preview and request a plan. An admin
 reviews the version, carried steps and possible writes, then confirms
@@ -1123,7 +1202,7 @@ refresh the evidence and review the plan again.
 
 ## Manage access and dead letters
 
-After migration `0016`, open **Operations** in the dashboard. All routes below
+After migration `0017`, open **Operations** in the dashboard. All routes below
 require a bearer token and `X-Organization-ID`. List routes take `limit` (1–100)
 and `after` (the last row's UUID).
 

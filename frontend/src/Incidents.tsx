@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, CircleAlert, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { type Api, ApiError, type IncidentAction, type Membership, type Occurrence } from "./api";
+import { Diagnostics } from "./Diagnostics";
 import { label, timestamp } from "./format";
 import { RecoveryPanel } from "./RecoveryPanel";
 import { Status, TimelinePanel } from "./Timeline";
@@ -117,6 +118,9 @@ function Details({ api, membership, id }: Props & { id: string }) {
           </p>
         )}
       </div>
+      {membership.permissions.includes("incidents:diagnose") && (
+        <Diagnostics key={item.revision} api={api} incident={item} />
+      )}
       <div className="heading line">
         <h2>Occurrences ({item.occurrence_count})</h2>
         {before > 0 && (
