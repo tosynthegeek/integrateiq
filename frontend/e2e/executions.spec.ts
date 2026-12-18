@@ -60,6 +60,23 @@ test("operator confirms a check, safely retries a lost reply and inspects saniti
   await page.getByLabel("Status filter").selectOption("succeeded");
   await expect(history.locator(".run")).toHaveCount(1);
   await expect(detail).toContainText("Succeeded");
+  await page.getByRole("button", { name: "Incidents", exact: true }).click();
+  const incident = page.getByRole("region", { name: "Incident details" });
+  await expect(incident).toContainText("Payment not paid");
+  await expect(page.locator(".metrics")).toContainText("50.0%");
+  await incident.getByText("View evidence").click();
+  await expect(incident).toContainText("HTTP 200");
+  await page.screenshot({ path: "test-results/incidents.png", fullPage: true });
+  await incident.getByRole("button", { name: "Acknowledge" }).click();
+  await expect(incident).toContainText("Acknowledged");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.screenshot({ path: "test-results/incidents-mobile.png", fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await incident.getByRole("button", { name: "Resolve", exact: true }).click();
+  await expect(incident).toContainText("Resolved");
+  await expect(incident).not.toContainText(/pay-002|12500|test-secret/);
+  await page.getByLabel("Incident filter").selectOption("open");
+  await expect(page.getByText("No matching incidents")).toBeVisible();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByLabel("Local access token")).toHaveValue("");
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
@@ -84,6 +101,11 @@ test("a membership switch clears tenant data and hides the run action on mobile"
   await expect(page.getByRole("button", { name: "Run payment check" })).toHaveCount(0);
   await expect(page.getByText("No executions yet")).toBeVisible();
   await expect(page.locator("body")).not.toContainText("Order check");
+  await page.getByRole("button", { name: "Incidents", exact: true }).click();
+  await expect(page.getByText("No matching incidents")).toBeVisible();
+  await expect(page.getByText("View only")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Resolve" })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
 test("a request error can be retried and loss of access hides previous results", async ({

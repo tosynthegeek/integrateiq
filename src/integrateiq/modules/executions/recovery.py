@@ -140,6 +140,7 @@ async def cancel(
     )
     if run.status != "running":
         service.cancel_at_boundary(run)
+        await service.terminal(session, run, await service.database_time(session))
     audit(
         session,
         run,
@@ -362,6 +363,7 @@ async def authorize(
         run = source
         run.status = "pending"
         run.failure_code = None
+        run.finished_at = None
         run.generation += 1
         audit(
             session,

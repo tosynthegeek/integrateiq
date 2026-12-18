@@ -107,7 +107,8 @@ def _fault(element: etree._Element) -> Fault:
             and len(detail) == 1
             and len(detail[0]) == 0
             and detail[0].tag == f"{{{ERP}}}Code"
-            and detail[0].text in {"InvalidOrder", "OrderConflict", "OrderNotFound"}
+            and detail[0].text
+            in {"InvalidOrder", "OrderConflict", "OrderNotFound", "SchemaMismatch"}
         ):
             return Fault(str(detail[0].text))
     return Fault("UnknownFault")

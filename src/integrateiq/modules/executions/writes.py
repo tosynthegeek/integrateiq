@@ -34,6 +34,8 @@ class AccessDenied(Exception):
 class Rejected(Exception):
     """The destination definitively refused the operation without applying it."""
 
+    code = "write_rejected"
+
 
 class Destination(Protocol):
     @property
@@ -118,10 +120,10 @@ async def execute(
                     else "write_rejected"
                 )
                 return Result(Outcome.FAILED, error_code=code, step=step)
-        except Rejected:
+        except Rejected as rejection:
             step = replace(step, http_status=destination.http_status)
             if kind == "write":
-                return Result(Outcome.FAILED, error_code="write_rejected", step=step)
+                return Result(Outcome.FAILED, error_code=rejection.code, step=step)
         except OSError:
             # Includes timeout and connection loss. Neither proves non-delivery.
             pass

@@ -41,6 +41,40 @@ export type Timeline = Run & {
 };
 export type Payment = { payment_id: string; total_minor: number; currency: string };
 
+export type Incident = {
+  id: string;
+  workflow_id: string;
+  workflow_version: number;
+  step_id: string | null;
+  connector: string | null;
+  status: "open" | "acknowledged" | "resolved";
+  severity: string;
+  category: string;
+  code: string;
+  occurrence_count: number;
+  revision: number;
+  last_seen_at: string;
+  last_alert_at: string | null;
+};
+export type Occurrence = {
+  number: number;
+  seen_at: string;
+  execution_id: string | null;
+  generation: number | null;
+  run_id: string | null;
+  finding_number: number | null;
+  alert: { threshold: number; window_seconds: number } | null;
+};
+type IncidentDetail = Incident & { occurrences: Occurrence[]; next_before: number | null };
+type Metrics = {
+  unresolved_incidents: number;
+  queue_depth: number;
+  alerts: number;
+  discrepancies: number;
+  success_rate: number | null;
+};
+export type IncidentAction = "acknowledge" | "resolve";
+
 export class ApiError extends Error {
   constructor(public status: number) {
     super("Request failed");
@@ -65,6 +99,33 @@ export function client(token: string, tenant?: string) {
     return response.json();
   }
   return {
+    metrics: (signal: AbortSignal) => request<Metrics>("metrics/summary", { signal }),
+    incidents: (status: string, after: string, signal: AbortSignal) => {
+      const params = new URLSearchParams({ limit: "9" });
+      if (after) params.set("after", after);
+      if (status === "alerted") params.set("alerted", "true");
+      else if (status) params.set("status", status);
+      return request<Incident[]>(`incidents?${params}`, { signal });
+    },
+    incident: (id: string, before: number, signal: AbortSignal) =>
+      request<IncidentDetail>(`incidents/${id}?limit=5${before ? `&before=${before}` : ""}`, {
+        signal,
+      }),
+    finding: (id: string, number: number, signal: AbortSignal) =>
+      request<{
+        findings: {
+          number: number;
+          kind: string;
+          record_key: string;
+          evidence: Record<string, unknown>;
+        }[];
+      }>(`reconciliation/runs/${id}?limit=1&after=${number - 1}`, { signal }),
+    triage: (row: Incident, action: IncidentAction) =>
+      request<Incident>(`incidents/${row.id}/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_revision: row.revision }),
+      }),
     profile: () => request<Profile>("me"),
     async catalog(signal: AbortSignal) {
       const rows: Workflow[] = [];

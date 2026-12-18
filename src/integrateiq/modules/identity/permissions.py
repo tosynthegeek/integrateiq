@@ -5,6 +5,7 @@ class Permission(StrEnum):
     VIEW_OPERATIONS = "operations:read"
     CANCEL_EXECUTION = "executions:cancel"
     RUN_WORKFLOW = "workflows:run"
+    MANAGE_INCIDENTS = "incidents:manage"
     DIAGNOSE = "incidents:diagnose"
     REQUEST_RECOVERY = "recovery:request"
     MANAGE_ORGANIZATION = "organization:manage"
@@ -20,6 +21,7 @@ _VIEWER = frozenset({Permission.VIEW_OPERATIONS})
 _OPERATOR = _VIEWER | {
     Permission.RUN_WORKFLOW,
     Permission.CANCEL_EXECUTION,
+    Permission.MANAGE_INCIDENTS,
     Permission.DIAGNOSE,
     Permission.REQUEST_RECOVERY,
 }

@@ -205,6 +205,7 @@ class Execution(Base):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failure_code: Mapped[str | None]
     verification_key: Mapped[UUID | None]
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -242,6 +243,7 @@ class StepExecution(Base):
 class StepAttempt(Base):
     __tablename__ = "step_attempts"
     __table_args__ = (
+        Index("ix_attempt_time", "organization_id", "started_at"),
         Index(
             "ix_attempt_reconciliation",
             "organization_id",
@@ -282,6 +284,7 @@ class StepAttempt(Base):
     execution_id: Mapped[UUID] = mapped_column(primary_key=True)
     step_id: Mapped[str] = mapped_column(primary_key=True)
     number: Mapped[int] = mapped_column(primary_key=True)
+    connector: Mapped[str | None]
     kind: Mapped[str] = mapped_column(server_default="read")
     operation_key: Mapped[UUID | None]
     fencing_token: Mapped[int]

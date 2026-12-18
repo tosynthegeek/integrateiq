@@ -112,7 +112,12 @@ async def settle(
             attempt.kind != "write"
             or effect.status != "unresolved"
             or attempt.error_code
-            not in ("write_not_sent", "write_rejected", "write_access_denied")
+            not in (
+                "write_not_sent",
+                "write_rejected",
+                "write_access_denied",
+                "soap_contract_mismatch",
+            )
         ):
             raise ValueError("Cannot release an uncertain or confirmed effect")
         # Only an explicitly unsent request can be attempted again.

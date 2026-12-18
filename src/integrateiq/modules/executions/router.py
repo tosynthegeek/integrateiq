@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
-from sqlalchemy import select, tuple_
+from sqlalchemy import exists, select, tuple_
 from sqlalchemy.orm import defer
 
 from integrateiq.connectors.http import TargetDenied
@@ -20,6 +20,7 @@ from integrateiq.modules.executions.models import (
 )
 from integrateiq.modules.identity.auth import CurrentUser, Session, tenant_access
 from integrateiq.modules.identity.permissions import Permission
+from integrateiq.modules.incidents.models import Occurrence
 
 router = APIRouter(prefix="/api/v1/executions", tags=["executions"])
 Tenant = Annotated[UUID, Depends(tenant_access(Permission.VIEW_OPERATIONS))]
@@ -87,6 +88,7 @@ async def executions(
     tenant: Tenant,
     session: Session,
     workflow_id: UUID | None = None,
+    incident_id: UUID | None = None,
     status: Status | None = None,
     created_from: AwareDatetime | None = None,
     created_before: AwareDatetime | None = None,
@@ -94,6 +96,14 @@ async def executions(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> list[Summary]:
     query = select(Execution).where(Execution.organization_id == tenant)
+    if incident_id:
+        query = query.where(
+            exists().where(
+                Occurrence.organization_id == tenant,
+                Occurrence.incident_id == incident_id,
+                Occurrence.execution_id == Execution.id,
+            )
+        )
     if workflow_id:
         query = query.where(Execution.workflow_id == workflow_id)
     if status:

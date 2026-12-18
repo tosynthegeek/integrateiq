@@ -156,6 +156,7 @@ async def test_resume_is_generation_fenced_and_keeps_the_original_deadline(
     async with sessions.begin() as db:
         assert await service.claim(db, msg, uuid4()) is None
         assert await db.scalar(select(Execution.deadline_at)) == original
+        assert await db.scalar(select(Execution.finished_at)) is None
         assert await db.scalar(select(func.count()).select_from(Outbox)) == 2
     with patch.object(
         httpx.AsyncHTTPTransport,
@@ -165,6 +166,13 @@ async def test_resume_is_generation_fenced_and_keeps_the_original_deadline(
         await tick(sessions, app_settings)
     history = (await client.get(url)).json()
     assert history["generation"] == 2 and history["status"] == "succeeded"
+    [incident] = (await client.get("/api/v1/incidents")).json()
+    detail = (await client.get("/api/v1/incidents/" + incident["id"])).json()
+    [failure] = detail["occurrences"]
+    assert failure["generation"] == 1 and failure["execution_id"] == str(
+        msg.execution_id
+    )
+    assert (await client.get("/api/v1/metrics/summary")).json()["success_rate"] == 1
     assert [a["status"] for a in history["steps"][0]["attempts"]] == [
         "failed",
         "succeeded",

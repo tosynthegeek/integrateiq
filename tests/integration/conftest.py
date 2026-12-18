@@ -30,6 +30,12 @@ from integrateiq.modules.executions.models import (
     StepExecution,
 )
 from integrateiq.modules.identity.seed import demo_id, seed
+from integrateiq.modules.incidents.models import (
+    Alert,
+    AlertPolicy,
+    Incident,
+    Occurrence,
+)
 
 # Never take the test database host or name from the developer's environment.
 LOCAL_SERVER = "integrateiq:localdev@127.0.0.1:55432"
@@ -129,6 +135,8 @@ async def sessions(session: AsyncSession) -> AsyncIterator[Sessions]:
     factory = async_sessionmaker(session.bind)
     yield factory
     async with factory.begin() as db:
+        for model in (Alert, Occurrence, Incident, AlertPolicy):
+            await db.execute(delete(model))
         await db.execute(delete(LocalJob))
         await db.execute(delete(Outbox))
         await db.execute(delete(StepAttempt))

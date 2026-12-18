@@ -562,3 +562,52 @@ dialog .actions {
     font-size: 16px;
   }
 }
+
+.tabs {
+  padding-top: 16px;
+}
+.tabs button[aria-pressed="true"] {
+  color: var(--purple);
+  background: #eceaff;
+  border-color: transparent;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 16px;
+  padding: 20px;
+  margin-bottom: 22px;
+}
+.metrics strong {
+  font-size: 22px;
+}
+.incidents .filters select {
+  max-width: 100%;
+}
+.incidents .summary .actions {
+  margin-top: 14px;
+}
+.incidents pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.incidents .run[aria-expanded="true"] {
+  background: #f2f2ff;
+}
+.incidents .badge.open {
+  color: #a6293a;
+  background: #ffebee;
+}
+.incidents .badge.acknowledged {
+  color: #81540a;
+  background: #fff4dd;
+}
+.incidents .badge.resolved {
+  color: #137058;
+  background: #e3f6ee;
+}
+@media (max-width: 850px) {
+  .incidents .detail {
+    grid-row: auto;
+  }
+}

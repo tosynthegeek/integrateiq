@@ -14,6 +14,7 @@ from integrateiq.modules.executions import progress
 from integrateiq.modules.executions.checkpoints import Advance
 from integrateiq.modules.executions.models import Execution, Outbox
 from integrateiq.modules.identity.models import Organization
+from integrateiq.modules.incidents import service as incidents
 from integrateiq.modules.workflows.models import WorkflowVersion
 from integrateiq.modules.workflows.schemas import RetryPolicy
 
@@ -100,15 +101,17 @@ async def claim(session: AsyncSession, message: Message, owner: UUID) -> Claim |
     if row is None:
         return None
     run, organization_status = row
+    now = await database_time(session)
     if organization_status != "active":
         _stop(run, "organization_disabled")
+        await terminal(session, run, now)
         return None
-    now = await database_time(session)
     if run.next_attempt_at and run.next_attempt_at > now:
         return None
     deadline = run.deadline_at or now + RUN_BUDGET
     if deadline <= now:
         _stop(run, "deadline_exceeded")
+        await terminal(session, run, now)
         return None
     run.status = "running"
     run.next_attempt_at = None
@@ -191,6 +194,24 @@ def retry_delay(policy: RetryPolicy, retries: int, retry_after: timedelta) -> ti
     return max(timedelta(seconds=delay), retry_after)
 
 
+async def terminal(
+    session: AsyncSession,
+    run: Execution,
+    now: datetime,
+    step: progress.StepResult | None = None,
+) -> None:
+    if run.status in ("succeeded", "cancelled", "failed", "outcome_unknown"):
+        run.finished_at = now
+        if run.status in ("failed", "outcome_unknown"):
+            signature = await incidents.failure(
+                session,
+                run,
+                step.step_id if step else None,
+                step.connector if step else None,
+            )
+            await incidents.record(session, signature, run)
+
+
 async def finish(session: AsyncSession, lease: Claim, result: Result) -> None:
     run, now = await owned(session, lease)
     if result.advance is not None:
@@ -217,6 +238,7 @@ async def finish(session: AsyncSession, lease: Claim, result: Result) -> None:
     if run.verification_key and not (result.step and result.step.number):
         # A missing adapter or invalid snapshot cannot resolve an outstanding write.
         _stop(run, result.error_code or "verification_unavailable")
+        await terminal(session, run, now, result.step)
         return
     if run.cancel_requested:
         # Keep the in-flight attempt and its proof, but never dispatch a successor.
@@ -237,6 +259,7 @@ async def finish(session: AsyncSession, lease: Claim, result: Result) -> None:
             result.error_code,
             uncertain=result.outcome in (Outcome.UNKNOWN, Outcome.VERIFY),
         )
+    await terminal(session, run, now, result.step)
 
 
 async def _transition(
@@ -318,6 +341,7 @@ async def recover(session: AsyncSession, limit: int = 100) -> int:
     interrupted_verifications = await progress.interrupt(
         session, [(r.organization_id, r.id) for r in runs if r.status == "running"], now
     )
+    failures: list[tuple[incidents.Signature, Execution]] = []
     for run in runs:
         if run.cancel_requested:
             cancel_at_boundary(run)
@@ -333,4 +357,11 @@ async def recover(session: AsyncSession, limit: int = 100) -> int:
             dispatch(session, run, now)
         else:
             dispatch(session, run, now)
+        if run.status in ("cancelled", "failed", "outcome_unknown"):
+            run.finished_at = now
+            if run.status != "cancelled":
+                failures.append((await incidents.failure(session, run), run))
+    # Concurrent sweeps lock disjoint executions but may share incident groups.
+    for signature, run in sorted(failures, key=lambda pair: repr(pair[0])):
+        await incidents.record(session, signature, run)
     return len(runs)

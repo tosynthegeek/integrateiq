@@ -33,6 +33,10 @@ def destination_id(config: http.HttpConfig) -> UUID:
     return uuid5(NAMESPACE_URL, origin + "/orders")
 
 
+class ContractMismatch(writes.Rejected):
+    code = "soap_contract_mismatch"
+
+
 @dataclass
 class Destination:
     client: Orders
@@ -50,6 +54,8 @@ class Destination:
         except NotConnected:
             raise writes.NotSent from None
         except xml.Fault as fault:
+            if action == xml.CREATE and fault.code == "SchemaMismatch":
+                raise ContractMismatch from None
             if action == xml.CREATE and fault.code in {"InvalidOrder", "OrderConflict"}:
                 raise writes.Rejected from None
             return None

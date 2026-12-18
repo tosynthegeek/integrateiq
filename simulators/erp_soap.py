@@ -31,6 +31,9 @@ def process(
             (tenant, order_id),
         ).fetchone()
         if create:
+            # Simulate a partner requiring a field absent from the pinned v1 schema.
+            if order_id.startswith("SCHEMA-") and not fields.get("CostCenter"):
+                return 500, xml.fault("SchemaMismatch")
             if order_id.startswith("REJECT-"):
                 return 500, xml.fault("InvalidOrder")
             if content and json.loads(content) != fields:

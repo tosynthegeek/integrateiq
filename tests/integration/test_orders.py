@@ -85,6 +85,30 @@ async def test_preview_and_protocol_pins(
 
 
 @live
+async def test_changed_soap_contract_opens_incident(
+    client: AsyncClient, sessions: Sessions, app_settings: Settings
+) -> None:
+    url, draft = await setup_orders(client, app_settings)
+    await publish(client, url, draft)
+    order_id = "SCHEMA-" + uuid4().hex
+    run = await submit(client, url, {**preview()["event"], "order_id": order_id})
+    await tick(sessions, app_settings, 2)
+    assert await stats(order_id) == {"creates": 1, "orders": 0, "lookups": 0}
+    assert (await client.get(run)).json()["failure_code"] == "soap_contract_mismatch"
+    [incident] = (await client.get("/api/v1/incidents")).json()
+    assert (
+        incident["connector"] == "soap" and incident["code"] == "soap_contract_mismatch"
+    )
+    assert incident["step_id"] == draft["definition"]["steps"][1]["id"]
+    response = await client.get("/api/v1/incidents/" + incident["id"])
+    assert order_id not in response.text and "A & B" not in response.text
+    assert run.endswith(response.json()["occurrences"][0]["execution_id"])
+    metrics = (await client.get("/api/v1/metrics/summary")).json()
+    assert metrics["connector_latency"]["soap"]["samples"] == 1
+    assert metrics["connector_latency"]["rest"]["p95_ms"] >= 0
+
+
+@live
 async def test_response_loss_reconciles_once_and_reuses_proof(
     client: AsyncClient, sessions: Sessions, app_settings: Settings
 ) -> None:

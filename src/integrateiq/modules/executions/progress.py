@@ -25,6 +25,7 @@ class StepResult:
     output: dict[str, Any] | None = None
     skipped: bool = False
     external_reference: str | None = None
+    connector: str | None = None
 
 
 async def _step(
@@ -75,6 +76,7 @@ async def begin(
             step_id=row.step_id,
             number=row.attempt_count,
             kind=kind,
+            connector=step.connector,
             operation_key=operation_key,
             fencing_token=run.fencing_token,
             trace_id=trace_id,

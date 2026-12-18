@@ -94,7 +94,7 @@ async def _execute(
 
     outputs = {row.step_id: row.output for row in done if row.output is not None}
     step = definition.steps[len(done)]
-    evidence = StepResult(step.id, len(done) + 1)
+    evidence = StepResult(step.id, len(done) + 1, connector=step.pin[2])
     success = (
         Outcome.SUCCEEDED
         if evidence.position == len(definition.steps)

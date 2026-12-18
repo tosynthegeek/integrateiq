@@ -14,6 +14,7 @@ from integrateiq.core.config import Settings
 from integrateiq.modules.connections.service import MissingConnection
 from integrateiq.modules.executions.service import database_time
 from integrateiq.modules.identity.models import Organization
+from integrateiq.modules.incidents import service as incidents
 from integrateiq.modules.reconciliation import service
 from integrateiq.modules.reconciliation.checks import Check, Page
 from integrateiq.modules.reconciliation.models import Finding, RuleVersion, Run
@@ -89,9 +90,10 @@ async def finish(session: AsyncSession, owner: Claim, page: Page | None) -> bool
         _fail(run, now, "source_unverifiable")
         return True
     run.checked += page.checked
+    findings: list[Finding] = []
     for difference in page.findings:
         run.discrepancies += 1
-        session.add(
+        findings.append(
             Finding(
                 organization_id=run.organization_id,
                 run_id=run.id,
@@ -100,6 +102,11 @@ async def finish(session: AsyncSession, owner: Claim, page: Page | None) -> bool
                 kind=difference.kind,
                 evidence=difference.evidence,
             )
+        )
+    if findings:
+        session.add_all(findings)
+        await incidents.findings(
+            session, owner.check.rule, owner.check.step.pin[2], findings
         )
     run.cursor = page.continuation or {}
     run.lease = None

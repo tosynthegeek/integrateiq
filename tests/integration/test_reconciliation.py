@@ -31,6 +31,7 @@ from integrateiq.connectors import batch, report_source, sftp, sqlserver
 from integrateiq.core.config import Settings
 from integrateiq.modules.reconciliation import queue, service
 from integrateiq.modules.reconciliation.checks import Page
+from integrateiq.modules.reconciliation.compare import Difference
 from integrateiq.modules.reconciliation.models import Finding, RuleVersion, Run
 from integrateiq.modules.reconciliation.schemas import Definition
 from integrateiq.workers import scheduler
@@ -178,6 +179,33 @@ async def test_stale_lease_cannot_replace_progress(
     assert (await client.get(url)).json()["checked"] == 1
 
 
+async def test_one_alert_for_a_page_and_no_duplicate_findings(
+    client: AsyncClient,
+    reports: dict[str, Any],
+    sessions: Sessions,
+    app_settings: Settings,
+) -> None:
+    reports["batch_size"] = 6
+    rule = await create(client, reports)
+    await start(client, rule)
+    page = Page(
+        6, [Difference(str(n), "missing", {"observed_count": 0}) for n in range(6)]
+    )
+    async with sessions.begin() as db:
+        owner = await queue.claim(db, app_settings)
+        assert owner
+    async with sessions.begin() as db:
+        assert await queue.finish(db, owner, page)
+    async with sessions.begin() as db:
+        assert not await queue.finish(db, owner, page)
+    [incident] = (await client.get("/api/v1/incidents?alerted=true")).json()
+    assert incident["code"] == "missing" and incident["occurrence_count"] == 6
+    url = "/api/v1/incidents/" + incident["id"]
+    items = (await client.get(url)).json()["occurrences"]
+    assert {row["finding_number"] for row in items} == set(range(1, 7))
+    assert sum(row["alert"] is not None for row in items) == 1
+
+
 def customer(key: str) -> batch.Customer:
     return batch.Customer(
         partition="north", customer_id=key, updated_at=100, name="Private"
@@ -227,6 +255,15 @@ async def test_multipage_findings_and_unavailable_target(
         "missing",
         "unverifiable",
     ]
+    incidents = (await client.get("/api/v1/incidents")).json()
+    assert len(incidents) == 3
+    for incident in incidents:
+        assert incident["category"] == "reconciliation"
+        detail = (await client.get("/api/v1/incidents/" + incident["id"])).json()
+        [link] = detail["occurrences"]
+        assert link["execution_id"] is None and link["run_id"] == data["id"]
+        assert data["findings"][link["finding_number"] - 1]["kind"] == incident["code"]
+    assert (await client.get("/api/v1/metrics/summary")).json()["discrepancies"] == 3
     assert (await client.get(url + "?limit=2")).json()["next_after"] == 2
     assert (await client.get(url + "?after=2")).json()["findings"] == data["findings"][
         2:

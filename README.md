@@ -19,6 +19,8 @@ the current customer data into a separate reporting database.
 reports and confirmed shipment files for discrepancies.
 The [React dashboard](#run-the-execution-dashboard)
 submits manual payment checks and shows execution and attempt history.
+[Incidents](#triage-incidents) group failures and findings with in-app alerts,
+linked evidence and audited operator actions.
 The API supports audited cancellation, same-version resume and linked replay.
 Production identity integration is planned for a later phase.
 
@@ -378,7 +380,10 @@ order ID for each independent test. The platform ledger stays in PostgreSQL.
 curl --fail http://127.0.0.1:18081/stats/DROP-001 -H "X-Organization-ID: $ORGANIZATION_ID"
 ```
 
-An ID starting with `REJECT-` returns a definitive business fault. A pending
+An ID starting with `REJECT-` returns a definitive business fault.
+Use a fresh `SCHEMA-` ID to simulate an ERP that requires `CostCenter`,
+a field absent from the v1 request. Its explicit `SchemaMismatch` fault
+opens a `soap_contract_mismatch` incident without creating an order. A pending
 payment (`pay-002`) stops the workflow before any ERP request. The simulator
 trusts the organization header for testing and should stay on loopback.
 
@@ -829,7 +834,7 @@ leaves the reporting service available. CI runs this suite when
 
 ## Reconcile reports and shipment files
 
-Apply migration `0013` using the [Compose setup](#run-with-docker-compose).
+Apply the latest migrations using the [Compose setup](#run-with-docker-compose).
 Run the reconciliation worker in its own terminal. For recurring checks,
 also run the [scheduler](#schedule-a-workflow) in another terminal.
 
@@ -895,6 +900,64 @@ on a page the run fails. Every new scan revisits the eligible source keys
 to catch changes and deletions at the destination. This costs more reads
 than an incremental sync. The scan does not identify target-only keys,
 provide a cross-system snapshot or perform repairs.
+
+## Triage incidents
+
+Upgrade PostgreSQL to migration `0014` and restart the API and workers.
+Incident collection begins with new terminal failures, exhausted retries,
+unknown outcomes and reconciliation findings. Existing history stays as-is.
+
+1. Follow the [dashboard walkthrough](#run-the-execution-dashboard) and run
+   a payment check with `pay-002`. Open **Incidents** and select **Payment not paid**.
+2. Expand **View evidence** to inspect the current execution timeline.
+   An occurrence records the original generation even after a resume.
+   Reconciliation occurrences open the specific finding in its scan.
+3. As an operator or admin, choose **Acknowledge**, then **Resolve**.
+   Both actions are audited. Resolution leaves the underlying work unchanged.
+   New evidence reopens a resolved incident. Viewers have read-only access.
+4. Submit four more distinct failing checks for that step within ten minutes
+   of the first. The same incident should show five occurrences and one alert.
+
+The worker groups by tenant, published workflow version, step, connector,
+category and an allowlisted error code. It saves each execution generation
+or numbered finding once, in the transaction that records the result.
+Concurrent writers serialize on the matching incident. This avoids a second
+queue and costs extra database work on failures. A later scan observing the
+same discrepancy creates new evidence. Redelivering the original page adds none.
+
+### Incident API
+
+Use the usual organization and bearer headers under `/api/v1`.
+
+| Request | Purpose |
+| --- | --- |
+| `GET /incidents` | Filter by `workflow_id`, `status` or `alerted=true`. Use the last ID as `after`. |
+| `GET /incidents/{id}` | Latest evidence first. Pass `next_before` as `before` for older occurrences. Both lists take `limit` from 1 to 100. |
+| `GET /executions?incident_id={id}` | Affected executions, including runs that have since been resumed. |
+| `POST /incidents/{id}/acknowledge` or `/resolve` | Send `{"expected_revision":1}` using the current revision. A 409 requires reviewing the latest state. |
+| `GET /incidents/alert-policy` | Read the tenant policy. Admins replace it with `PUT` on the same path. |
+
+The default policy is `{"threshold":5,"window_seconds":600,"cooldown_seconds":900}`.
+New evidence triggers at most one in-app alert per group per transaction
+when the rolling count reaches the threshold and cooldown has elapsed.
+Acknowledging or resolving preserves the cooldown. Each alert retains the
+policy used at the time. This works without AI or external notification services.
+
+### Operational metrics
+
+`GET /api/v1/metrics/summary?hours=24` accepts 1–168 hours. Execution counts,
+retries and end-to-end latency cover executions accepted in the window.
+Success rate divides successes by successes plus failures and unknown outcomes.
+It is null when none qualify. Latencies use recorded completion times only.
+Connector p50 and p95 measure completed attempts started in the window,
+including local processing time and excluding interrupted attempts and reused
+proofs. Batch times use the destination connector. Discrepancies count findings
+from scans started in the window. Alerts use their creation time.
+
+Unresolved incidents, expired leases and backlog are current snapshots.
+Queue depth counts pending or retrying executions whose current dispatch
+is due. Lag measures the oldest due dispatch. Reconciliation lag measures
+the age of the oldest unfinished scan. Both lags are in seconds.
 
 ## Run the worker
 
