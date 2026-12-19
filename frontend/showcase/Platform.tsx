@@ -54,9 +54,19 @@ mount(
     <div className="intro">
       <h1>How IntegrateIQ works</h1>
       <p>
-        A store receives an order. IntegrateIQ verifies payment, creates a purchase order, records
-        it in the ledger and sends a file to the shipping partner. If the upload fails, an admin can
-        approve a retry without creating a second order or ledger entry.
+        IntegrateIQ connects applications, databases and file servers so teams can automate tasks
+        that span several systems. You define what starts a workflow, which steps run and how data
+        passes from one step to the next.
+      </p>
+      <p>
+        The dashboard shows which steps succeeded and where a run stopped. If a step fails, AI can
+        suggest a cause and point you to the relevant records and documentation.
+      </p>
+      <p>
+        For example, when a store receives an order, IntegrateIQ verifies the payment, creates a
+        purchase order, records the payment in the ledger and sends a file to the shipping partner.
+        If the upload fails, an admin can approve a retry of just that step. The original purchase
+        order and ledger entry stay intact.
       </p>
       <a href="./demo.html?case=shipment">See how to retry only the shipment</a>
     </div>

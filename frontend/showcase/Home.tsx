@@ -28,7 +28,7 @@ mount(
       <span>IntegrateIQ</span>
     </h1>
     <div className="statement">
-      <p>Automate workflows across APIs, databases and file servers.</p>
+      <p>IntegrateIQ automates how data moves between your apps, databases and file servers.</p>
       <p>Trace every step, diagnose failures with AI and retry only what failed.</p>
       <a href="./demo.html" className="brackets">
         Try the workflow demo
