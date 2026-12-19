@@ -1,0 +1,351 @@
+{
+  "fulfilled": {
+    "id": "13c39bba-23a7-4be0-af28-8edb5e311646",
+    "workflow_id": "d628c59c-2843-42b8-a6a3-18a941886b5b",
+    "workflow_version": 1,
+    "status": "succeeded",
+    "created_at": "2026-12-19T11:02:37.648087Z",
+    "generation": 4,
+    "cancel_requested": false,
+    "replay_of": null,
+    "retry_count": 0,
+    "next_attempt_at": null,
+    "failure_code": null,
+    "partially_failed": false,
+    "correlation_id": "74ad054b-1c3f-4ebe-babb-890df9585a4b",
+    "trigger": "webhook",
+    "steps": [
+      {
+        "step_id": "verify_payment",
+        "position": 1,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "read",
+            "status": "succeeded",
+            "trace_id": "b3ca5fe7-9edd-4df8-bfe9-09b18ea035bf",
+            "external_reference": null,
+            "http_status": 200,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:38.064589Z",
+            "finished_at": "2026-12-19T11:02:38.170253Z"
+          }
+        ]
+      },
+      {
+        "step_id": "create_purchase_order",
+        "position": 2,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "write",
+            "status": "succeeded",
+            "trace_id": "f754d386-92fa-476c-9ab0-0048f2bd0f5c",
+            "external_reference": "\u2026a5c2c0",
+            "http_status": 200,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:38.335824Z",
+            "finished_at": "2026-12-19T11:02:38.413332Z"
+          }
+        ]
+      },
+      {
+        "step_id": "record_accounting",
+        "position": 3,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "write",
+            "status": "succeeded",
+            "trace_id": "7762ce06-31b8-4674-8380-cfcbc9f72ca6",
+            "external_reference": "\u20267920e0",
+            "http_status": null,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:38.588242Z",
+            "finished_at": "2026-12-19T11:02:38.686058Z"
+          }
+        ]
+      },
+      {
+        "step_id": "deliver_shipment",
+        "position": 4,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "write",
+            "status": "succeeded",
+            "trace_id": "daa885fa-d91e-42e1-b88d-448dad89631f",
+            "external_reference": null,
+            "http_status": null,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:38.849135Z",
+            "finished_at": "2026-12-19T11:02:38.977694Z"
+          }
+        ]
+      }
+    ]
+  },
+  "schema": {
+    "id": "5318fa8e-10ac-4037-b361-7dceae733182",
+    "workflow_id": "9b15bb0c-57ba-4d0f-8d9d-f441c4d618ca",
+    "workflow_version": 1,
+    "status": "failed",
+    "created_at": "2026-12-19T11:02:41.898060Z",
+    "generation": 2,
+    "cancel_requested": false,
+    "replay_of": null,
+    "retry_count": 0,
+    "next_attempt_at": null,
+    "failure_code": "soap_contract_mismatch",
+    "partially_failed": false,
+    "correlation_id": "4bcf1b17-10e8-405e-be81-390752f2a449",
+    "trigger": "webhook",
+    "steps": [
+      {
+        "step_id": "verify_payment",
+        "position": 1,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "read",
+            "status": "succeeded",
+            "trace_id": "41512d33-9a68-41c8-9a3e-e4711f714013",
+            "external_reference": null,
+            "http_status": 200,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:42.152413Z",
+            "finished_at": "2026-12-19T11:02:42.193310Z"
+          }
+        ]
+      },
+      {
+        "step_id": "create_purchase_order",
+        "position": 2,
+        "status": "failed",
+        "error_code": "soap_contract_mismatch",
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "write",
+            "status": "failed",
+            "trace_id": "9b791ffa-8522-4900-9118-8796dad31002",
+            "external_reference": null,
+            "http_status": 500,
+            "error_code": "soap_contract_mismatch",
+            "started_at": "2026-12-19T11:02:42.346641Z",
+            "finished_at": "2026-12-19T11:02:42.404030Z"
+          }
+        ]
+      }
+    ]
+  },
+  "denied": {
+    "id": "1937693a-963b-452e-946f-62748220da9b",
+    "workflow_id": "7b9aeaca-afc3-4e8d-a7c9-134913ac9452",
+    "workflow_version": 1,
+    "status": "failed",
+    "created_at": "2026-12-19T11:02:39.668182Z",
+    "generation": 4,
+    "cancel_requested": false,
+    "replay_of": null,
+    "retry_count": 0,
+    "next_attempt_at": null,
+    "failure_code": "write_access_denied",
+    "partially_failed": true,
+    "correlation_id": "18b32623-bf17-4579-8188-29bcdf08205a",
+    "trigger": "webhook",
+    "steps": [
+      {
+        "step_id": "verify_payment",
+        "position": 1,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "read",
+            "status": "succeeded",
+            "trace_id": "575e31e3-fc6e-473b-84a7-92d5adc33c4d",
+            "external_reference": null,
+            "http_status": 200,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:39.980152Z",
+            "finished_at": "2026-12-19T11:02:40.021963Z"
+          }
+        ]
+      },
+      {
+        "step_id": "create_purchase_order",
+        "position": 2,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "write",
+            "status": "succeeded",
+            "trace_id": "ec3af99e-0568-45e5-b59e-ede3e5f11fb9",
+            "external_reference": "\u2026ec225d",
+            "http_status": 200,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:40.205861Z",
+            "finished_at": "2026-12-19T11:02:40.276135Z"
+          }
+        ]
+      },
+      {
+        "step_id": "record_accounting",
+        "position": 3,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "write",
+            "status": "succeeded",
+            "trace_id": "08878f61-1cc1-4734-a3c9-ef7361bc2799",
+            "external_reference": "\u202655a8ec",
+            "http_status": null,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:40.458159Z",
+            "finished_at": "2026-12-19T11:02:40.505523Z"
+          }
+        ]
+      },
+      {
+        "step_id": "deliver_shipment",
+        "position": 4,
+        "status": "failed",
+        "error_code": "write_access_denied",
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "write",
+            "status": "failed",
+            "trace_id": "b1eeb6ca-0090-4baf-afd8-99f8dd81951e",
+            "external_reference": null,
+            "http_status": null,
+            "error_code": "write_access_denied",
+            "started_at": "2026-12-19T11:02:40.662552Z",
+            "finished_at": "2026-12-19T11:02:40.713908Z"
+          }
+        ]
+      }
+    ]
+  },
+  "resumed": {
+    "id": "1937693a-963b-452e-946f-62748220da9b",
+    "workflow_id": "7b9aeaca-afc3-4e8d-a7c9-134913ac9452",
+    "workflow_version": 1,
+    "status": "succeeded",
+    "created_at": "2026-12-19T11:02:39.668182Z",
+    "generation": 5,
+    "cancel_requested": false,
+    "replay_of": null,
+    "retry_count": 0,
+    "next_attempt_at": null,
+    "failure_code": null,
+    "partially_failed": false,
+    "correlation_id": "18b32623-bf17-4579-8188-29bcdf08205a",
+    "trigger": "webhook",
+    "steps": [
+      {
+        "step_id": "verify_payment",
+        "position": 1,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "read",
+            "status": "succeeded",
+            "trace_id": "575e31e3-fc6e-473b-84a7-92d5adc33c4d",
+            "external_reference": null,
+            "http_status": 200,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:39.980152Z",
+            "finished_at": "2026-12-19T11:02:40.021963Z"
+          }
+        ]
+      },
+      {
+        "step_id": "create_purchase_order",
+        "position": 2,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "write",
+            "status": "succeeded",
+            "trace_id": "ec3af99e-0568-45e5-b59e-ede3e5f11fb9",
+            "external_reference": "\u2026ec225d",
+            "http_status": 200,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:40.205861Z",
+            "finished_at": "2026-12-19T11:02:40.276135Z"
+          }
+        ]
+      },
+      {
+        "step_id": "record_accounting",
+        "position": 3,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "write",
+            "status": "succeeded",
+            "trace_id": "08878f61-1cc1-4734-a3c9-ef7361bc2799",
+            "external_reference": "\u202655a8ec",
+            "http_status": null,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:40.458159Z",
+            "finished_at": "2026-12-19T11:02:40.505523Z"
+          }
+        ]
+      },
+      {
+        "step_id": "deliver_shipment",
+        "position": 4,
+        "status": "succeeded",
+        "error_code": null,
+        "attempts": [
+          {
+            "number": 1,
+            "kind": "write",
+            "status": "failed",
+            "trace_id": "b1eeb6ca-0090-4baf-afd8-99f8dd81951e",
+            "external_reference": null,
+            "http_status": null,
+            "error_code": "write_access_denied",
+            "started_at": "2026-12-19T11:02:40.662552Z",
+            "finished_at": "2026-12-19T11:02:40.713908Z"
+          },
+          {
+            "number": 2,
+            "kind": "write",
+            "status": "succeeded",
+            "trace_id": "50583ce8-be82-4463-9b45-be386ff1009b",
+            "external_reference": null,
+            "http_status": null,
+            "error_code": null,
+            "started_at": "2026-12-19T11:02:41.188239Z",
+            "finished_at": "2026-12-19T11:02:41.274728Z"
+          }
+        ]
+      }
+    ]
+  }
+}

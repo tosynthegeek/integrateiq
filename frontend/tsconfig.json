@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["vite/client", "node"]
   },
-  "include": ["src", "e2e", "*.ts"]
+  "include": ["src", "e2e", "showcase/*.tsx", "*.ts"]
 }

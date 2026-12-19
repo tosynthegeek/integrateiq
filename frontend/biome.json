@@ -1,5 +1,15 @@
 {
-  "files": { "includes": ["src/**", "e2e/**", "*.ts", "*.json", "!package-lock.json"] },
+  "files": {
+    "includes": [
+      "src/**",
+      "showcase/*.tsx",
+      "showcase/*.css",
+      "e2e/**",
+      "*.ts",
+      "*.json",
+      "!package-lock.json"
+    ]
+  },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
   "linter": { "rules": { "preset": "recommended" } }
 }

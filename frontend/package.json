@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "build:showcase": "tsc --noEmit && vite build showcase --base=./ --config vite.config.ts",
+    "preview:showcase": "vite preview showcase --host 127.0.0.1 --port 4173 --strictPort",
+    "test:showcase": "playwright test --config playwright.showcase.config.ts",
     "build": "tsc --noEmit && vite build",
     "lint": "biome check .",
     "test": "vitest run src",
