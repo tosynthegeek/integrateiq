@@ -324,7 +324,9 @@ Choose the experience that fits your audience.
 
 ### Publish the walkthrough on GitHub Pages
 
-The [showcase](../frontend/showcase/) is a standalone React build. It reuses
+The [showcase](../frontend/showcase/) builds seven HTML pages for the home page,
+platform guide, interactive demo, dashboard gallery, architecture diagram,
+benchmarks and documentation. It reuses
 the dashboard timeline and displays recorded, synthetic executions from the
 [three signed order demos](#run-the-signed-order-demo). It needs no API,
 database, login, keys or Azure resources.
@@ -336,8 +338,8 @@ database, login, keys or Azure resources.
    to `main`. **Actions → Publish showcase** builds the site, tests desktop
    and mobile layouts in Chromium and publishes only `frontend/showcase/dist/`.
 3. Open the **github-pages** URL in the successful deployment. Test the
-   [walkthrough](https://tosynthegeek.github.io/integrateiq/) and the
-   [benchmark link](https://tosynthegeek.github.io/integrateiq/#benchmarks)
+   [walkthrough](https://tosynthegeek.github.io/integrateiq/demo.html) and the
+   [benchmark link](https://tosynthegeek.github.io/integrateiq/benchmarks.html)
    before sharing the site on your CV.
 
 Updates to the frontend, screenshots, recorded results, example contract
@@ -360,7 +362,12 @@ npm run build:showcase
 npm run preview:showcase
 ```
 
-Open [the preview](http://127.0.0.1:4173/). Choose **ERP schema change**,
+Open [the preview](http://127.0.0.1:4173/). Select **Platform** to see how
+to configure an integration or **Demo** to inspect a recorded order.
+Keys 1–7 open the numbered pages, 8 opens GitHub, 9 opens the local setup
+guide and 0 switches between dark and light modes.
+
+In the demo, choose **ERP schema change**,
 inspect the two sources, then select **Shipment recovery → See approved
 recovery**. Expand the timeline to compare the two shipment attempts with
 the single ERP and accounting writes.

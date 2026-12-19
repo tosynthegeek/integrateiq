@@ -2,7 +2,7 @@
 
 [IntegrateIQ](../README.md) · [All guides](../README.md#documentation)
 
-These results measure a two-tenant local workload with the PostgreSQL queue, partner simulators and AI disabled. [Download the observations](../benchmarks/local.json) or [explore them in the dashboard](https://tosynthegeek.github.io/integrateiq/#benchmarks).
+These results measure a two-tenant local workload with the PostgreSQL queue, partner simulators and AI disabled. [Download the observations](../benchmarks/local.json) or [explore them in the dashboard](https://tosynthegeek.github.io/integrateiq/benchmarks.html).
 
 On 19 December 2026, four workers served 2.23 orders/s in the 20-order batch,
 compared with 1.03 for one worker. The larger burst kept throughput near

@@ -2,7 +2,7 @@
 
 **An AI-powered integration platform for connecting APIs, databases and file transfers, investigating failures and safely resuming work.**
 
-[Interactive demo](https://tosynthegeek.github.io/integrateiq/) · [Benchmarks](#performance-benchmarks) · [Quick start](#quick-start) · [Documentation](#documentation)
+[Project site](https://tosynthegeek.github.io/integrateiq/) · [Interactive demo](https://tosynthegeek.github.io/integrateiq/demo.html) · [Benchmarks](#performance-benchmarks) · [Quick start](#quick-start) · [Documentation](#documentation)
 
 ## Project overview
 
@@ -19,7 +19,7 @@ order and accounting entry stay intact.
 ![Operations dashboard with six synthetic executions, queue health and two open incidents](docs/screenshots/overview.png)
 
 The dashboard shows six synthetic orders and two open incidents. The diagnosis
-uses an offline fixture. [Browse all five views in the demo](https://tosynthegeek.github.io/integrateiq/#dashboard).
+uses an offline fixture. [Browse all five views in the demo](https://tosynthegeek.github.io/integrateiq/dashboard.html).
 
 <details>
 <summary>View workflow configuration, incident diagnosis, step history and approved recovery</summary>
@@ -40,6 +40,8 @@ uses an offline fixture. [Browse all five views in the demo](https://tosynthegee
 - **Separate organizations.** Scope access by membership and role, retain an audit trail and keep credentials out of workflow definitions.
 
 ## Architecture
+
+[Explore the interactive architecture diagram](https://tosynthegeek.github.io/integrateiq/architecture.html) to compare the local and Azure deployments.
 
 ```mermaid
 flowchart LR
@@ -98,7 +100,7 @@ Each row represents one local run with two tenants, four producers, synthetic
 partners and AI disabled. The 100-order run included 20 duplicate submissions
 and 20 throttled reads. Production performance remains unmeasured.
 
-[Interactive results](https://tosynthegeek.github.io/integrateiq/#benchmarks) · [Methodology and reproduction](docs/benchmarks.md) · [Raw JSON](benchmarks/local.json)
+[Interactive results](https://tosynthegeek.github.io/integrateiq/benchmarks.html) · [Methodology and reproduction](docs/benchmarks.md) · [Raw JSON](benchmarks/local.json)
 
 ## Quick start
 
@@ -117,7 +119,7 @@ database and authenticated dashboard, follow the [development guide](docs/develo
 
 ## Demo
 
-In the [interactive walkthrough](https://tosynthegeek.github.io/integrateiq/),
+In the [interactive walkthrough](https://tosynthegeek.github.io/integrateiq/demo.html),
 select **ERP schema change** to inspect the sources, then **Shipment recovery**
 and **See approved recovery**. Compare the two shipment attempts with the single
 ERP write. The public build uses recorded examples and makes no live model calls.

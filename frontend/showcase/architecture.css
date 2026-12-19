@@ -1,0 +1,142 @@
+.environments {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 14px;
+  padding: 0;
+  border: none;
+}
+.environments button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--surface);
+  border-color: var(--accent);
+}
+.diagram {
+  margin: 0;
+  overflow: hidden;
+}
+.route {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0 26px;
+  padding: 36px 28px;
+}
+.route button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 18px 3px;
+  font-size: 14px;
+}
+.route button[aria-pressed="true"] {
+  background: var(--tint);
+  border-color: var(--accent);
+}
+.route button svg:first-child {
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+.edge {
+  position: absolute;
+  right: -24px;
+  color: var(--muted);
+}
+.feedback {
+  position: relative;
+  grid-column: 3 / 6;
+  margin-inline: calc((100% - 52px) / 6);
+  height: 42px;
+  border: 1px solid var(--accent);
+  border-top: none;
+  text-align: center;
+}
+.feedback::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-top: 1px solid var(--accent);
+  border-left: 1px solid var(--accent);
+  position: absolute;
+  top: 3px;
+  left: -4.5px;
+  transform: rotate(45deg);
+}
+.feedback span {
+  background: var(--panel);
+  padding: 4px 9px;
+  font-size: 12px;
+  color: var(--accent);
+  position: relative;
+  top: 30px;
+}
+.diagram figcaption,
+.support {
+  display: grid;
+  gap: 24px;
+}
+.diagram figcaption {
+  padding: 24px 30px;
+  grid-template-columns: 145px 1fr;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+.support {
+  grid-template-columns: 1fr 1fr;
+  margin-top: 34px;
+}
+.support p {
+  margin-top: 6px;
+  font-size: 14px;
+}
+@media (max-width: 980px) {
+  .route {
+    grid-template-columns: 1fr;
+    gap: 24px;
+    padding: 16px;
+  }
+  .route button {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    text-align: left;
+    padding: 13px;
+    gap: 12px;
+  }
+  .route button svg:first-child {
+    margin-bottom: 0;
+  }
+  .edge {
+    left: 17px;
+    bottom: -22px;
+    transform: rotate(90deg);
+  }
+  .feedback {
+    grid-column: auto;
+    border: none;
+    height: auto;
+    margin: 0;
+  }
+  .feedback::before {
+    display: none;
+  }
+  .feedback span {
+    top: 0;
+  }
+  .feedback span::before {
+    content: "Worker → PostgreSQL · ";
+  }
+  .diagram figcaption {
+    grid-template-columns: 1fr;
+    gap: 6px;
+    padding: 16px;
+    font-size: 14px;
+  }
+}
+@media (max-width: 600px) {
+  .support {
+    grid-template-columns: 1fr;
+  }
+  .route button {
+    font-size: 14px;
+    gap: 6px;
+  }
+}

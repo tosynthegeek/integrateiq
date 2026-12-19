@@ -1,0 +1,18 @@
+.guides {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  column-gap: 50px;
+}
+.guides a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-block: 19px;
+  font-size: 17px;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 600px) {
+  .guides {
+    grid-template-columns: 1fr;
+  }
+}

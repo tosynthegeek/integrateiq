@@ -1,0 +1,133 @@
+.gallery {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 34px;
+}
+.gallery nav {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+:where(.gallery) nav button {
+  padding: 9px;
+  gap: 12px;
+  justify-content: start;
+  text-align: left;
+}
+:where(.gallery) nav img {
+  object-fit: cover;
+  object-position: top;
+  width: 76px;
+  height: 46px;
+  border: 1px solid var(--line);
+}
+.gallery [aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--accent);
+}
+.gallery figure {
+  margin: 0;
+}
+.viewer-bar,
+.paging {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.viewer-bar {
+  justify-content: space-between;
+}
+.viewer-bar button {
+  padding: 10px;
+}
+.gallery figcaption {
+  margin: 16px 0;
+  color: var(--muted);
+  line-height: 1.65;
+}
+.gallery strong {
+  color: var(--ink);
+}
+.capture {
+  display: block;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  cursor: zoom-in;
+  border: 1px solid var(--line);
+}
+.capture img,
+.lightbox img {
+  display: block;
+  width: 100%;
+}
+dialog.lightbox {
+  width: min(96vw, 1400px);
+  max-width: none;
+  max-height: 96dvh;
+  border: none;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--ink);
+}
+.lightbox[open] {
+  display: flex;
+  flex-direction: column;
+}
+.lightbox::backdrop {
+  background: #16191ee6;
+}
+.lightbox .viewer-bar {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.lightbox strong {
+  margin-right: auto;
+}
+.lightbox > div:last-child {
+  overflow: auto;
+}
+.lightbox .enlarged img {
+  width: max(1340px, 150%);
+}
+@media (max-width: 900px) {
+  .gallery {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .gallery nav {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+  }
+  :where(.gallery) nav button {
+    flex-direction: column;
+    text-align: center;
+    font-size: 12px;
+    padding: 5px;
+    gap: 6px;
+  }
+  :where(.gallery) nav img {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1.6;
+  }
+}
+@media (max-width: 620px) {
+  .gallery nav {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .lightbox .viewer-bar {
+    flex-wrap: wrap;
+    padding: 8px;
+    gap: 6px;
+  }
+  .lightbox strong {
+    order: 1;
+    width: 100%;
+  }
+  .paging {
+    gap: 7px;
+  }
+}

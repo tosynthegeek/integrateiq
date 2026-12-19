@@ -14,7 +14,7 @@ citations and reports insufficient evidence when the facts do not support
 a conclusion. The assistant has read-only access. Operators retain control
 over publication, approval and recovery.
 
-AI is disabled by default. The [public demo](https://tosynthegeek.github.io/integrateiq/)
+AI is disabled by default. The [public demo](https://tosynthegeek.github.io/integrateiq/demo.html)
 uses a prepared example and makes no live inference requests.
 
 ## Diagnose an incident

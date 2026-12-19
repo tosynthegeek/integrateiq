@@ -1,0 +1,44 @@
+.setup {
+  border-block: 1px solid var(--line);
+  padding-block: 24px;
+  margin-bottom: 36px;
+}
+.instructions {
+  margin-block: 14px;
+  padding-left: 3ch;
+  color: var(--muted);
+}
+.instructions li {
+  margin-block: 6px;
+}
+.capabilities {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 18px;
+  background: var(--line);
+  gap: 1px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.capabilities article {
+  background: var(--panel);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+}
+.capabilities h3 {
+  margin: 24px 0 10px;
+}
+.capabilities p {
+  font-size: 13px;
+  margin-bottom: 18px;
+}
+.capabilities a {
+  margin-top: auto;
+}
+@media (max-width: 720px) {
+  .capabilities {
+    grid-template-columns: 1fr;
+  }
+}
