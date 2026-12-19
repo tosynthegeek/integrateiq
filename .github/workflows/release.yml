@@ -1,0 +1,72 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [staging, production]
+        required: true
+      operation:
+        type: choice
+        options: [publish, migrate, deploy]
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: release-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.environment }}
+    env:
+      PREFIX: ${{ vars.AZURE_PREFIX }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require successful main CI for this exact SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main" --jq '.workflow_runs[0].conclusion')
+          test "$result" = success
+      - uses: actions/setup-node@v6
+        if: inputs.operation == 'publish'
+        with:
+          node-version: 22
+      - name: Build immutable release
+        if: inputs.operation == 'publish'
+        run: |
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+          docker build --target release --tag "${PREFIX}acr.azurecr.io/integrateiq:$GITHUB_SHA" .
+      - uses: aquasecurity/trivy-action@0.35.0
+        if: inputs.operation == 'publish'
+        with:
+          image-ref: ${{ vars.AZURE_PREFIX }}acr.azurecr.io/integrateiq:${{ github.sha }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Publish or run the migration and verify each revision
+        env:
+          OPERATION: ${{ inputs.operation }}
+        run: bash scripts/release.sh "$OPERATION"
+      - uses: Azure/functions-action@v1
+        if: inputs.operation == 'deploy'
+        with:
+          app-name: ${{ vars.AZURE_PREFIX }}-timer
+          package: timer
+          remote-build: true

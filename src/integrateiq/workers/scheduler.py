@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure import telemetry
 from integrateiq.infrastructure.database import create_engine
 from integrateiq.modules.reconciliation import service as reconciliation
 from integrateiq.modules.triggers.scheduling import BATCH_SIZE, dispatch_due
@@ -17,16 +18,22 @@ from integrateiq.modules.triggers.service import WorkflowUnavailable
 log = structlog.get_logger()
 
 
+async def tick(sessions: async_sessionmaker, settings: Settings) -> tuple[int, int]:
+    async with sessions.begin() as session:
+        processed = await dispatch_due(session, settings)
+    async with sessions.begin() as session:
+        checks = await reconciliation.dispatch_due(session, BATCH_SIZE)
+    return processed, checks
+
+
 async def run(settings: Settings, *, once: bool) -> None:
+    telemetry.configure(settings, "scheduler")
     engine = create_engine(settings)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
         while True:
             try:
-                async with sessions.begin() as session:
-                    processed = await dispatch_due(session, settings)
-                async with sessions.begin() as session:
-                    checks = await reconciliation.dispatch_due(session, BATCH_SIZE)
+                processed, checks = await tick(sessions, settings)
             except (
                 WorkflowUnavailable,
                 SQLAlchemyError,

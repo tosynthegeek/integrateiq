@@ -23,6 +23,7 @@ class Delivery:
     token: UUID
     delivery_count: int
     expires_at: datetime
+    traceparent: str | None = None
 
 
 class LeaseLost(Exception):

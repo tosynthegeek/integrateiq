@@ -7,6 +7,7 @@ from datetime import timedelta
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from integrateiq.infrastructure import telemetry
 from integrateiq.infrastructure.broker import Broker, Message
 from integrateiq.modules.executions.models import Outbox
 
@@ -18,6 +19,7 @@ SEND_TIMEOUT = 20
 class Claim:
     message: Message
     attempt: int
+    traceparent: str | None = None
 
 
 async def claim_next(sessions: async_sessionmaker[AsyncSession]) -> Claim | None:
@@ -51,7 +53,7 @@ async def claim_next(sessions: async_sessionmaker[AsyncSession]) -> Claim | None
             entry.message_type,
             entry.due_at,
         )
-        return Claim(message, entry.attempts)
+        return Claim(message, entry.attempts, entry.traceparent)
 
 
 async def mark_published(
@@ -84,5 +86,10 @@ async def publish_next(
     # Failure or cancellation leaves the committed claim to expire. A retry
     # is safe even if the broker committed but its response was lost.
     async with asyncio.timeout(SEND_TIMEOUT):
-        await broker.send(claim.message)
+        with telemetry.span(
+            "queue.publish",
+            upstream=claim.traceparent,
+            execution=claim.message.execution_id,
+        ):
+            await broker.send(claim.message)
     return await mark_published(sessions, claim)

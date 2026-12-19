@@ -36,3 +36,11 @@ docs
 node_modules/
 playwright-report/
 test-results/
+
+# Infrastructure
+.terraform/
+*.tfstate*
+*.tfplan
+*.tfvars
+!*.example.tfvars
+crash.log

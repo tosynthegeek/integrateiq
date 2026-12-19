@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from integrateiq.infrastructure import telemetry
 from integrateiq.infrastructure.broker import Message
 from integrateiq.modules.executions import progress
 from integrateiq.modules.executions.checkpoints import Advance
@@ -65,6 +66,7 @@ def dispatch(session: AsyncSession, run: Execution, due_at: datetime) -> None:
             execution_id=run.id,
             generation=run.generation,
             message_type=REQUESTED,
+            traceparent=telemetry.parent(),
             due_at=due_at,
         )
     )

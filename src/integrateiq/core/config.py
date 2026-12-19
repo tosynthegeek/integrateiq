@@ -2,7 +2,14 @@ from pathlib import Path
 from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -38,12 +45,37 @@ class EntraConfig(BaseModel):
         return f"https://login.microsoftonline.com/{self.tenant_id}/v2.0"
 
 
+class CredentialBinding(BaseModel):
+    origin: str
+    auth_type: Literal["bearer", "api_key"]
+
+
+class WebhookBinding(BaseModel):
+    organization_id: UUID
+    workflow_id: UUID
+
+
+class AzureConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: UUID
+    storage_account: str = Field(pattern=r"^[a-z0-9]{3,24}$")
+    vault: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]$")
+    timer_principal_id: UUID | None = None
+    timer_client_id: UUID | None = None
+    credentials: dict[UUID, dict[str, CredentialBinding]] = Field(default_factory=dict)
+    webhooks: dict[UUID, WebhookBinding] = Field(default_factory=dict)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", hide_input_in_errors=True
     )
 
     app_env: Literal["development", "test", "staging", "production"] = "development"
+    azure: AzureConfig | None = None
+    telemetry_backend: Literal["disabled", "console", "azure"] = "disabled"
+    trace_sample_ratio: float = Field(default=0.1, ge=0, le=1)
+    applicationinsights_connection_string: SecretStr | None = None
     app_debug: bool = False
     broker_backend: Literal["local", "emulator", "service_bus"] = "local"
     service_bus_namespace: str | None = Field(
@@ -159,4 +191,31 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL must specify a postgresql+asyncpg database")
         if not local and url.password == "localdev":
             raise ValueError("Local database credentials require development or test")
+        if (
+            self.telemetry_backend == "azure"
+            and not self.applicationinsights_connection_string
+        ):
+            raise ValueError(
+                "Azure Monitor requires APPLICATIONINSIGHTS_CONNECTION_STRING"
+            )
+        if not local and (
+            not self.azure
+            or self.broker_backend != "service_bus"
+            or self.auth_backend != "entra"
+        ):
+            raise ValueError("Hosted environments require AZURE, Entra and Service Bus")
+        if self.azure:
+            if (
+                url.password is not None
+                or not url.username
+                or not url.host
+                or not url.host.endswith(".postgres.database.azure.com")
+                or url.port not in (None, 5432)
+                or url.query
+            ):
+                raise ValueError(
+                    "Azure requires a passwordless Flexible Server DATABASE_URL"
+                )
+            if bool(self.azure.timer_client_id) != bool(self.azure.timer_principal_id):
+                raise ValueError("Provide both timer identity IDs")
         return self

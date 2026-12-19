@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from integrateiq.connectors.soap import OrderId
 from integrateiq.core.config import Settings
-from integrateiq.infrastructure import payloads
+from integrateiq.infrastructure import managed, payloads
 from integrateiq.modules.executions.models import Execution, TriggerEvent
 from integrateiq.modules.executions.service import dispatch
 from integrateiq.modules.identity.models import Organization
@@ -162,14 +162,19 @@ async def accept(
     if object_id:
         # Only the winner writes. A lost commit response must never cause us
         # to delete an object that PostgreSQL might already reference.
-        await asyncio.to_thread(
-            payloads.save_input,
-            settings.local_storage_path,
-            tenant,
-            object_id,
-            content,
-            digest,
-        )
+        if settings.azure:
+            await managed.input_object(
+                settings.azure, tenant, object_id, len(content), digest, content=content
+            )
+        else:
+            await asyncio.to_thread(
+                payloads.save_input,
+                settings.local_storage_path,
+                tenant,
+                object_id,
+                content,
+                digest,
+            )
 
     execution = Execution(
         organization_id=tenant,

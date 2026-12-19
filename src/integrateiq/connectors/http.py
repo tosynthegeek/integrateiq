@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from integrateiq.connectors.base import ProbeResult as ProbeResult
 from integrateiq.connectors.base import TargetDenied as TargetDenied
 from integrateiq.core.config import RestCredential, Settings
+from integrateiq.infrastructure import managed, telemetry
 
 SOAP_SIMULATORS = {"http://127.0.0.1:18081", "http://erp-soap:8080"}
 LOCAL_ORIGINS = {"http://127.0.0.1:18080", "http://payment-rest:8080"}
@@ -58,6 +59,17 @@ def validate_target(
     elif not PUBLIC_ORIGIN.fullmatch(origin):
         raise TargetDenied
     if config.secret_ref:
+        if settings.azure:
+            binding = settings.azure.credentials.get(organization_id, {}).get(
+                config.secret_ref
+            )
+            if (
+                not binding
+                or binding.origin != origin
+                or binding.auth_type != config.auth_type
+            ):
+                raise TargetDenied
+            return None
         credential = settings.local_rest_credentials.get(organization_id, {}).get(
             config.secret_ref
         )
@@ -110,6 +122,19 @@ async def request(
     params: dict[str, str] | None = None,
 ) -> AsyncIterator[httpx.Response]:
     credential = validate_target(config, organization_id, settings)
+    if settings.azure and config.secret_ref:
+        ref = f"{config.auth_type}:{config.base_url}:{config.secret_ref}"
+        value = await managed.secret(settings.azure, organization_id, "http", ref)
+        try:
+            credential = RestCredential.model_validate(
+                {
+                    "value": value,
+                    "origin": config.base_url,
+                    "auth_type": config.auth_type,
+                }
+            )
+        except ValueError:
+            raise TargetDenied from None
     origin = httpx.URL(config.base_url)
     headers = {"Host": origin.netloc.decode("ascii")}
     if credential:
@@ -150,29 +175,34 @@ async def request(
         if config.base_url in SOAP_SIMULATORS:
             headers["X-Organization-ID"] = str(organization_id)
     headers["Accept-Encoding"] = "identity"
-    if trace_id:
-        headers["traceparent"] = f"00-{trace_id.hex}-{token_hex(8)}-01"
-    async with asyncio.timeout(config.timeout_seconds):
-        # Connect to the validated IP without a second DNS lookup. Keep the
-        # approved hostname for both HTTP routing and TLS verification.
-        address = await resolve(origin)
-        target = origin.copy_with(host=address, path=path)
-        async with (
-            httpx.AsyncClient(
-                trust_env=False,
-                follow_redirects=False,
-                timeout=config.timeout_seconds,
-            ) as client,
-            client.stream(
-                method,
-                target,
-                params=params,
-                content=body,
-                headers=headers,
-                extensions={"sni_hostname": origin.host},
-            ) as response,
-        ):
-            yield response
+    with telemetry.span("connector." + config.protocol) as span:
+        if trace_id:
+            span.set_attribute("attempt.id", str(trace_id))
+        if parent := telemetry.parent():
+            headers["traceparent"] = parent
+        elif trace_id:
+            headers["traceparent"] = f"00-{trace_id.hex}-{token_hex(8)}-01"
+        async with asyncio.timeout(config.timeout_seconds):
+            # Connect to the validated IP without a second DNS lookup. Keep the
+            # approved hostname for both HTTP routing and TLS verification.
+            address = await resolve(origin)
+            target = origin.copy_with(host=address, path=path)
+            async with (
+                httpx.AsyncClient(
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=config.timeout_seconds,
+                ) as client,
+                client.stream(
+                    method,
+                    target,
+                    params=params,
+                    content=body,
+                    headers=headers,
+                    extensions={"sni_hostname": origin.host},
+                ) as response,
+            ):
+                yield response
 
 
 async def health_check(

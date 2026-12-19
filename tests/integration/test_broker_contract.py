@@ -69,8 +69,13 @@ async def test_renew_and_acknowledge(
     client: AsyncClient, sessions: Sessions, broker: Broker
 ) -> None:
     message = await submit(client, sessions)
-    await broker.send(message)
+    from unittest.mock import patch
+
+    parent = "00-" + "a" * 32 + "-" + "b" * 16 + "-01"
+    with patch("integrateiq.infrastructure.telemetry.parent", return_value=parent):
+        await broker.send(message)
     first = await receive(broker)
+    assert first.traceparent == parent
     assert first.message == message and first.delivery_count == 1
     with pytest.raises(LeaseLost):
         await broker.acknowledge(replace(first, token=uuid4()))

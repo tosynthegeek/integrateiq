@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    String,
     UniqueConstraint,
     func,
     text,
@@ -340,6 +341,7 @@ class Outbox(Base):
     execution_id: Mapped[UUID]
     generation: Mapped[int]
     message_type: Mapped[str]
+    traceparent: Mapped[str | None] = mapped_column(String(55))
     due_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

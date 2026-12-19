@@ -10,6 +10,7 @@ from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure import telemetry
 from integrateiq.modules.assistant import documents, tools
 from integrateiq.modules.assistant.models import Conversation
 from integrateiq.modules.assistant.router import Write
@@ -183,7 +184,9 @@ async def ask(
     await session.commit()
     try:
         async with asyncio.timeout(15):
-            intent, tokens = await tools.choose(settings, body.question)
+            with telemetry.span("ai.route"):
+                intent, tokens = await tools.choose(settings, body.question)
+            telemetry.count("ai.tokens", tokens)
             row = await _load(session, tenant, actor, key, lock=True)
             if row.attempts != revision:
                 raise HTTPException(409, "Refresh conversation")

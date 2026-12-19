@@ -8,6 +8,7 @@ import structlog
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure import telemetry
 from integrateiq.infrastructure.database import create_engine
 from integrateiq.modules.assistant.conversations import purge
 from integrateiq.modules.assistant.queue import process
@@ -17,6 +18,7 @@ log = structlog.get_logger()
 
 async def run(settings: Settings, *, once: bool, index: bool = False) -> None:
     cleanup_at = 0.0
+    telemetry.configure(settings, "diagnostics")
     engine = create_engine(settings)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:

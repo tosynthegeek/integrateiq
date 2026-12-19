@@ -1,6 +1,7 @@
 import asyncio
 
 from alembic import context
+from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from integrateiq.core.config import Settings
@@ -26,6 +27,9 @@ def migrate(connection: Connection) -> None:
         compare_server_default=True,
     )
     with context.begin_transaction():
+        # Serialize DDL and refuse concurrent releases instead of waiting on drift.
+        if not connection.scalar(text("SELECT pg_try_advisory_xact_lock(778924619)")):
+            raise RuntimeError("Another schema migration is running")
         context.run_migrations()
 
 

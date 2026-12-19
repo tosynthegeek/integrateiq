@@ -1,5 +1,8 @@
 # IntegrateIQ
 
+For the managed deployment, see the [Azure release and recovery runbook](infra/README.md).
+Local development uses Compose and the same PostgreSQL migrations.
+
 IntegrateIQ is a multi-tenant integration and workflow orchestration project.
 The current increment provides a FastAPI application, PostgreSQL storage,
 local authentication, organization-scoped permissions, an audit trail,
@@ -129,6 +132,9 @@ Environment variables take precedence over the file.
 
 | Variable | Behavior |
 | --- | --- |
+| `AZURE` | Structured managed identity, storage, vault and optional timer and partner bindings. Terraform supplies these values for hosted environments. |
+| `TELEMETRY_BACKEND` | Defaults to `disabled`. Use `console` for local spans and metrics, or `azure` with `APPLICATIONINSIGHTS_CONNECTION_STRING`. |
+| `TRACE_SAMPLE_RATIO` | Root trace sampling probability from 0 to 1. Defaults to 0.1. |
 | `APP_ENV` | Defaults to `development`. Also accepts `test`, `staging` and `production`. |
 | `APP_DEBUG` | Defaults to false. Allowed only in development and test. |
 | `BROKER_BACKEND` | Worker transport. Defaults to `local` (PostgreSQL). Choose `emulator` for host Python with the loopback emulator or `service_bus` for Azure. |
@@ -494,7 +500,7 @@ ledger rows. It cannot update or delete them. The worker sets the tenant
 inside each transaction for the row-level policy and also filters by tenant.
 This shared test role trusts the worker to set the tenant correctly. Its
 local passwords and non-TLS connection are limited to development and test.
-Production authentication and TLS belong to the Azure deployment work.
+This simulator stays local. The Azure profile authenticates the separate platform database using managed identity and verified TLS.
 
 ## Deliver a shipment over SFTP
 
@@ -646,7 +652,7 @@ curl -i "http://127.0.0.1:8000/api/v1/workflows/$WORKFLOW_ID/executions" \
 
 ### Call a published gateway
 
-Apply migration `0018` and restart the API and workers. Follow the payment
+Apply migration `0019` and restart the API and workers. Follow the payment
 publication steps with a new workflow and set `definition.trigger` to
 `{"type":"gateway"}`. Use its workflow UUID as the operation ID. Admins
 and operators can call one unconditional payment read or SOAP
@@ -763,8 +769,8 @@ docker compose run --rm worker python -m integrateiq.workers.scheduler
 For host Python, use `uv run --locked python -m integrateiq.workers.scheduler`.
 Add `--once` to either command for one batch. Continuous mode checks every
 five seconds when idle and immediately checks again after a full batch.
-The local command talks directly to PostgreSQL. Azure timer integration is
-planned separately.
+The local command talks directly to PostgreSQL. The [Azure timer](timer/function_app.py) requests a single authenticated batch
+per minute using the same scheduler logic.
 
 Use `GET /api/v1/workflows/{id}/schedule` with the usual tenant headers to see
 the pinned version, next due time, last due time and decision. The endpoint
@@ -1000,7 +1006,7 @@ provide a cross-system snapshot or perform repairs.
 
 ## Triage incidents
 
-Upgrade PostgreSQL to migration `0018` and restart the API and workers.
+Upgrade PostgreSQL to migration `0019` and restart the API and workers.
 Incident collection begins with new terminal failures, exhausted retries,
 unknown outcomes and reconciliation findings. Existing history stays as-is.
 
@@ -1058,7 +1064,7 @@ the age of the oldest unfinished scan. Both lags are in seconds.
 
 ## Diagnose an incident
 
-Apply migration `0018`. The API and diagnostic worker need the same settings.
+Apply migration `0019`. The API and diagnostic worker need the same settings.
 The normal integration worker, incident reporting and reconciliation operate
 independently. With local authentication already configured, run the following
 from the repository root for an offline demonstration.
@@ -1194,7 +1200,7 @@ supports `--once` for a single poll.
 
 ## Approve a repair or correction
 
-Apply migration `0018` and restart the API and execution workers together.
+Apply migration `0019` and restart the API and execution workers together.
 In **Incidents**, expand **View evidence** on an open or acknowledged
 occurrence. An operator or admin can preview and request a plan. An admin
 reviews the version, carried steps and possible writes, then confirms
@@ -1269,7 +1275,7 @@ refresh the evidence and review the plan again.
 
 ## Manage access and dead letters
 
-After migration `0018`, open **Operations** in the dashboard. All routes below
+After migration `0019`, open **Operations** in the dashboard. All routes below
 require a bearer token and `X-Organization-ID`. List routes take `limit` (1–100)
 and `after` (the last row's UUID).
 
@@ -1613,7 +1619,7 @@ port 15173. Browser screenshots are written to the ignored
 ## Database design
 
 Local development and CI use PostgreSQL 18. Azure Database for PostgreSQL
-Flexible Server is the planned deployment target with the same migration history.
+Flexible Server is configured in Terraform with the same migration history.
 External PostgreSQL and SQL Server reporting use separate credentials.
 
 A user is identified by issuer and subject. Each organization assigns that user

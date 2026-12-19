@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 
+from integrateiq.infrastructure import telemetry
+
 log = structlog.wrap_logger(
     None,
     processors=[
@@ -41,7 +43,14 @@ def install_http_handlers(app: FastAPI) -> None:
         started = perf_counter()
         status = 500
         try:
-            response = await call_next(request)
+            with telemetry.span("http.request") as span:
+                span.set_attribute("correlation.id", str(correlation_id))
+                response = await call_next(request)
+                span.set_attribute("http.response.status_code", response.status_code)
+                span.set_attribute(
+                    "http.route",
+                    getattr(request.scope.get("route"), "path", "unmatched"),
+                )
             status = response.status_code
             response.headers["X-Correlation-ID"] = str(correlation_id)
             return response

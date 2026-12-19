@@ -1,4 +1,6 @@
 import asyncio
+import ssl
+from functools import partial
 
 import asyncpg
 from sqlalchemy import text
@@ -12,6 +14,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase
 
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure import managed
 
 
 class Base(DeclarativeBase):
@@ -19,6 +22,20 @@ class Base(DeclarativeBase):
 
 
 def create_engine(settings: Settings) -> AsyncEngine:
+    if settings.azure:
+        return create_async_engine(
+            settings.database_url.get_secret_value(),
+            pool_pre_ping=True,
+            hide_parameters=True,
+            pool_size=4,
+            max_overflow=2,
+            pool_recycle=1800,
+            connect_args={
+                "ssl": ssl.create_default_context(),
+                "password": partial(managed.database_password, settings.azure),
+                "timeout": 15,
+            },
+        )
     return create_async_engine(
         settings.database_url.get_secret_value(),
         pool_pre_ping=True,
@@ -59,8 +76,9 @@ async def is_ready(sessions: async_sessionmaker[AsyncSession]) -> bool:
                     "SELECT 1 FROM business_effects UNION ALL "
                     "SELECT 1 FROM step_executions UNION ALL "
                     "SELECT 1 FROM step_attempts WHERE connector IS NULL UNION ALL "
-                    "SELECT 1 FROM outbox WHERE dead_lettered_at IS NULL UNION ALL "
-                    "SELECT 1 FROM local_jobs LIMIT 0"
+                    "SELECT 1 FROM outbox WHERE dead_lettered_at IS NULL "
+                    "AND traceparent IS NULL UNION ALL "
+                    "SELECT 1 FROM local_jobs WHERE traceparent IS NULL LIMIT 0"
                 )
             )
     except OSError, SQLAlchemyError, asyncpg.PostgresError, asyncpg.InterfaceError:

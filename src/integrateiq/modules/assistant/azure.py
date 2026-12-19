@@ -21,7 +21,9 @@ from integrateiq.modules.assistant.models import Chunk, Document
 async def client(settings: Settings) -> AsyncIterator[AsyncOpenAI]:
     if settings.ai_backend != "azure" or not settings.azure_openai_endpoint:
         raise ValueError("Azure AI disabled")
-    async with ManagedIdentityCredential() as credential:
+    async with ManagedIdentityCredential(
+        client_id=str(settings.azure.client_id) if settings.azure else None
+    ) as credential:
         provider = get_bearer_token_provider(
             credential, "https://ai.azure.com/.default"
         )
@@ -58,7 +60,9 @@ async def complete(
 async def index(settings: Settings) -> AsyncIterator[SearchClient]:
     assert settings.azure_search_endpoint and settings.azure_search_index
     async with (
-        ManagedIdentityCredential() as credential,
+        ManagedIdentityCredential(
+            client_id=str(settings.azure.client_id) if settings.azure else None
+        ) as credential,
         SearchClient(
             settings.azure_search_endpoint,
             settings.azure_search_index,

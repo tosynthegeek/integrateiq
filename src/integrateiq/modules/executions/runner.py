@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from integrateiq.connectors import http, rest
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure import telemetry
 from integrateiq.modules.connections.service import (
     MissingConnection,
     enabled_revision,
@@ -122,7 +123,8 @@ async def _execute(
     if claim.verification_key:
         return Result(Outcome.UNKNOWN, error_code="verification_unavailable")
     try:
-        payment = prepare_payment(step, event, outputs)
+        with telemetry.span("mapping.payment"):
+            payment = prepare_payment(step, event, outputs)
     except MappingError as error:
         return Result(Outcome.FAILED, error_code=error.code, step=evidence)
     if payment is None:

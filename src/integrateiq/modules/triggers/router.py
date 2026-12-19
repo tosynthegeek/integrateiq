@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure import managed, telemetry
 from integrateiq.modules.identity.auth import CurrentUser, Session, tenant_access
 from integrateiq.modules.identity.permissions import Permission
 from integrateiq.modules.mapping import MappingError
@@ -48,6 +49,7 @@ async def _submit(
             workflow_version=execution.workflow_version,
         )
         await session.commit()
+        telemetry.count("submissions.accepted")
         return result
     except service.WorkflowUnavailable:
         raise HTTPException(404, "Workflow unavailable") from None
@@ -123,7 +125,10 @@ async def webhook(
     x_webhook_signature: Annotated[str, Header()] = "",
 ) -> Accepted:
     settings: Settings = request.app.state.settings
-    endpoint = settings.local_webhook_endpoints.get(endpoint_id)
+    try:
+        endpoint = await managed.webhook(settings, endpoint_id)
+    except OSError:
+        raise HTTPException(503, "Webhook unavailable") from None
     if (
         endpoint is None
         or len(request.headers.getlist("x-webhook-timestamp")) != 1

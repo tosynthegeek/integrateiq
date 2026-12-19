@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from integrateiq.connectors import postgres
 from integrateiq.connectors.base import TargetDenied
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure import telemetry
 from integrateiq.modules.connections.service import MissingConnection
 from integrateiq.modules.executions.service import database_time
 from integrateiq.modules.identity.models import Organization
@@ -104,6 +105,7 @@ async def finish(session: AsyncSession, owner: Claim, page: Page | None) -> bool
             )
         )
     if findings:
+        telemetry.count("reconciliation.discrepancies", len(findings))
         session.add_all(findings)
         await incidents.findings(
             session, owner.check.rule, owner.check.step.pin[2], findings
@@ -129,7 +131,8 @@ async def process(
         return False
     try:
         async with asyncio.timeout(45):
-            page = await owner.check.read(sessions, settings)
+            with telemetry.span("reconciliation.read"):
+                page = await owner.check.read(sessions, settings)
     except OSError, ValueError, TargetDenied, postgres.Refused:
         page = None
     async with sessions.begin() as session:

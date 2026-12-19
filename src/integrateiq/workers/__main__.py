@@ -9,10 +9,12 @@ from uuid import uuid4
 
 import asyncpg
 import structlog
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure import telemetry
 from integrateiq.infrastructure.broker import Broker, BrokerUnavailable, LeaseLost
 from integrateiq.infrastructure.database import create_engine
 from integrateiq.infrastructure.local_broker import LocalBroker
@@ -39,6 +41,7 @@ async def open_broker(
 
 
 async def run(settings: Settings, *, once: bool) -> None:
+    telemetry.configure(settings, "worker")
     engine = create_engine(settings)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
@@ -46,6 +49,30 @@ async def run(settings: Settings, *, once: bool) -> None:
             await poll(sessions, broker, settings, once=once)
     finally:
         await engine.dispose()
+
+
+async def measure_queue(sessions: async_sessionmaker[AsyncSession]) -> None:
+    if not telemetry.metrics:
+        return
+    try:
+        async with asyncio.timeout(1), sessions() as db:
+            row = (
+                await db.execute(
+                    text("""
+                SELECT count(*), coalesce(extract(epoch FROM now()-min(o.due_at)),0)
+                FROM executions e JOIN outbox o
+                  ON (e.organization_id,e.id,e.generation) =
+                     (o.organization_id,o.execution_id,o.generation)
+                WHERE e.status IN ('pending','retry_wait') AND o.due_at <= now()
+            """)
+                )
+            ).one()
+        meter = telemetry.metrics.get_meter("integrateiq")
+        meter.create_gauge("queue.depth").set(row[0])
+        meter.create_gauge("queue.lag", unit="s").set(float(row[1]))
+    except Exception:
+        # Collection must never roll back or prevent a delivery.
+        log.warning("worker.queue_measurement_failed")
 
 
 async def poll(
@@ -56,15 +83,19 @@ async def poll(
     once: bool,
 ) -> None:
     loop = asyncio.get_running_loop()
-    next_sweep = 0.0
+    next_sweep = next_measurement = 0.0
     owner = uuid4()
     handler = partial(execute, sessions, settings)
     while True:
         try:
+            if loop.time() >= next_measurement:
+                await measure_queue(sessions)
+                next_measurement = loop.time() + 60
             if loop.time() >= next_sweep:
                 async with sessions.begin() as session:
                     recovered = await recover(session)
                 if recovered:
+                    telemetry.count("leases.recovered", recovered)
                     log.info("executions.recovered", count=recovered)
                 next_sweep = loop.time() + 5
             published = await publish_next(sessions, broker)

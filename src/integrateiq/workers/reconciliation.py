@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure import telemetry
 from integrateiq.infrastructure.database import create_engine
 from integrateiq.modules.reconciliation.queue import process
 
@@ -16,6 +17,7 @@ log = structlog.get_logger()
 
 
 async def run(settings: Settings, *, once: bool) -> None:
+    telemetry.configure(settings, "reconciliation")
     engine = create_engine(settings)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:

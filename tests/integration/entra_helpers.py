@@ -49,20 +49,23 @@ class Directory:
 
     def token(self, **overrides: object) -> str:
         now = int(time())
+        claims = {
+            "tid": str(self.config.tenant_id),
+            "iss": self.config.issuer,
+            "aud": str(self.config.api_id),
+            "azp": str(self.config.client_id),
+            "sub": "external-alex",
+            "ver": "2.0",
+            "scp": "access_as_user",
+            "iat": now,
+            "exp": now + 600,
+            "nbf": now - 1,
+            **overrides,
+        }
+        if claims["scp"] is None:
+            del claims["scp"]
         return jwt.encode(
-            {
-                "tid": str(self.config.tenant_id),
-                "iss": self.config.issuer,
-                "aud": str(self.config.api_id),
-                "azp": str(self.config.client_id),
-                "sub": "external-alex",
-                "ver": "2.0",
-                "scp": "access_as_user",
-                "iat": now,
-                "exp": now + 600,
-                "nbf": now - 1,
-                **overrides,
-            },
+            claims,
             self.key,
             algorithm="RS256",
             headers={"kid": "test"},

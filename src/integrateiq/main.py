@@ -1,12 +1,15 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from integrateiq.core.config import Settings
 from integrateiq.core.http import install_http_handlers
+from integrateiq.infrastructure import telemetry
 from integrateiq.infrastructure.database import create_engine, is_ready
 from integrateiq.modules.assistant.conversations import router as conversations_router
 from integrateiq.modules.assistant.documents import router as documents_router
@@ -23,6 +26,7 @@ from integrateiq.modules.incidents.router import router as incidents_router
 from integrateiq.modules.reconciliation.router import router as reconciliation_router
 from integrateiq.modules.triggers.gateway import router as gateway_router
 from integrateiq.modules.triggers.router import router as triggers_router
+from integrateiq.modules.triggers.timer import router as timer_router
 from integrateiq.modules.workflows.router import router as workflows_router
 
 
@@ -31,6 +35,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        telemetry.configure(config, "api")
         engine = create_engine(config)
         app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
         try:
@@ -54,6 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(connections_router)
     app.include_router(workflows_router)
     app.include_router(triggers_router)
+    app.include_router(timer_router)
     app.include_router(gateway_router)
     app.include_router(executions_router)
     app.include_router(reconciliation_router)
@@ -70,6 +76,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail="Database unavailable")
         return {"status": "ready"}
 
+    if Path("/app/dashboard").is_dir():
+        app.mount("/", StaticFiles(directory="/app/dashboard", html=True))
     return app
 
 

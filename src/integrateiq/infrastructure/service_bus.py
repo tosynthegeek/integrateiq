@@ -24,6 +24,7 @@ from azure.servicebus.exceptions import (
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure import telemetry
 from integrateiq.infrastructure.broker import (
     BrokerUnavailable,
     DeadLetterReason,
@@ -61,6 +62,9 @@ def encode(message: Message) -> ServiceBusMessage:
         envelope.model_dump_json().encode(),
         message_id=envelope.transport_id,
         content_type="application/json",
+        application_properties={"traceparent": parent}
+        if (parent := telemetry.parent())
+        else None,
         scheduled_enqueue_time_utc=due if due > datetime.now(UTC) else None,
     )
 
@@ -128,7 +132,17 @@ class ServiceBusBroker:
                 )
                 return None
             token = UUID(str(raw.lock_token))
-            delivery = Delivery(message, token, (raw.delivery_count or 0) + 1, expiry)
+            props = raw.application_properties or {}
+            parent = props.get(b"traceparent") or props.get("traceparent")
+            if isinstance(parent, bytes):
+                parent = parent.decode("ascii", "replace")
+            delivery = Delivery(
+                message,
+                token,
+                (raw.delivery_count or 0) + 1,
+                expiry,
+                parent if isinstance(parent, str) and len(parent) == 55 else None,
+            )
             self._locks[token] = delivery, raw
             return delivery
 
@@ -178,7 +192,11 @@ async def open_client(settings: Settings) -> AsyncIterator[ServiceBusClient]:
         elif (
             settings.broker_backend == "service_bus" and settings.service_bus_namespace
         ):
-            credential = await stack.enter_async_context(ManagedIdentityCredential())
+            credential = await stack.enter_async_context(
+                ManagedIdentityCredential(
+                    client_id=str(settings.azure.client_id) if settings.azure else None
+                )
+            )
             client = ServiceBusClient(
                 f"{settings.service_bus_namespace}.servicebus.windows.net",
                 credential=credential,

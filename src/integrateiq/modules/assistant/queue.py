@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
 from integrateiq.core.config import Settings
+from integrateiq.infrastructure import telemetry
 from integrateiq.modules.assistant import diagnosis, documents, evidence, provider
 from integrateiq.modules.assistant.models import Diagnosis
 from integrateiq.modules.executions.service import database_time
@@ -145,8 +146,10 @@ async def process(sessions: Sessions, settings: Settings) -> bool:
                 async with sessions() as db:
                     current = await valid(db, settings, job)
                 if current:
-                    answer, usage = await provider.assess(settings, bundle)
+                    with telemetry.span("ai.diagnose"):
+                        answer, usage = await provider.assess(settings, bundle)
                     tokens = usage + cost
+                    telemetry.count("ai.tokens", tokens)
                     result = diagnosis.validate(bundle, answer)
                     status = (
                         "abstained"
@@ -168,4 +171,5 @@ async def process(sessions: Sessions, settings: Settings) -> bool:
         row.lease_until = None
         row.latency_ms = int((monotonic() - started) * 1000)
         row.status, row.result, row.tokens = status, result, tokens
+        telemetry.count("ai.diagnoses", outcome=status)
     return True

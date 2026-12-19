@@ -428,3 +428,94 @@ async def test_permanent_partner_failures_are_bounded_and_sanitized(
     assert len(calls) == 1
     assert result["failure_code"] == error and result["next_attempt_at"] is None
     assert result["steps"][0]["attempts"][0]["http_status"] == response.status_code
+
+
+async def test_trace_survives_retry_without_exporting_payload(
+    client: AsyncClient,
+    sessions: Sessions,
+    app_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+        InMemorySpanExporter,
+    )
+
+    from integrateiq.infrastructure import telemetry
+
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(telemetry, "tracer", provider.get_tracer("test"))
+    parents = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        parents.append(request.headers["traceparent"])
+        if len(parents) == 1:
+            return httpx.Response(429, text="private-value")
+        return httpx.Response(200, json=PAID)
+
+    msg = await submit(client, sessions)
+    transport = httpx.MockTransport(handle)
+    with patch.object(
+        httpx.AsyncHTTPTransport, "handle_async_request", transport.handle_async_request
+    ):
+        await tick(sessions, app_settings)
+        await make_due(sessions)
+        await tick(sessions, app_settings)
+    assert (await timeline(client, msg.execution_id))["status"] == "succeeded"
+    assert len(parents) == 2 and parents[0] != parents[1]
+    spans = exporter.get_finished_spans()
+    chain = [
+        s
+        for s in spans
+        if s.context and f"{s.context.trace_id:032x}" == parents[0].split("-")[1]
+    ]
+    names = [s.name for s in chain]
+    assert (
+        names.count("queue.consume")
+        == names.count("queue.publish")
+        == names.count("connector.rest")
+        == 2
+    )
+    assert "http.request" in names and "execution.persist" in names
+    assert not any(
+        value in s.to_json()
+        for s in spans
+        for value in ("private-value", "pay-001", "test-secret")
+    )
+    provider.shutdown()
+
+
+async def test_queue_measurement_uses_sql_ready_state(
+    client: AsyncClient,
+    sessions: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    from integrateiq.infrastructure import telemetry
+    from integrateiq.workers.__main__ import measure_queue
+
+    reader = InMemoryMetricReader()
+    metrics = MeterProvider(metric_readers=[reader])
+    monkeypatch.setattr(telemetry, "metrics", metrics)
+    await submit(client, sessions)
+    await measure_queue(sessions)
+    data = reader.get_metrics_data()
+    assert data
+    gauges = {
+        m.name: m.data
+        for resource in data.resource_metrics
+        for scope in resource.scope_metrics
+        for m in scope.metrics
+    }
+    from opentelemetry.sdk.metrics.export import Gauge
+
+    depth = gauges["queue.depth"]
+    assert isinstance(depth, Gauge) and depth.data_points[0].value == 1
+    lag = gauges["queue.lag"]
+    assert isinstance(lag, Gauge) and lag.data_points[0].value >= 0
+    metrics.shutdown()

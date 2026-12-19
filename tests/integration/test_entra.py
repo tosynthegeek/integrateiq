@@ -124,3 +124,54 @@ async def test_directory_key_source_rotation_and_expiry(app_settings: Settings) 
         )
         assert await verifier.subject(token) == "external-alex"
         assert await verifier.subject(directory.token()) is None
+
+
+async def test_timer_requires_exact_application_identity(
+    app_settings: Settings,
+) -> None:
+    from integrateiq.core.config import AzureConfig
+
+    directory = Directory(app_settings)
+    client_id, principal = uuid4(), uuid4()
+    app = create_app(directory.settings)
+    directory.settings.azure = AzureConfig(
+        client_id=uuid4(),
+        storage_account="testabc",
+        vault="demo-vault",
+        timer_client_id=client_id,
+        timer_principal_id=principal,
+    )
+    path = "/internal/v1/tick"
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://local"
+        ) as client,
+    ):
+        with (
+            patch.object(app.state.entra, "_load", directory.load),
+            patch(
+                "integrateiq.modules.triggers.timer.tick", return_value=(1, 2)
+            ) as tick,
+        ):
+            assert (await client.post(path)).status_code == 401
+            claims = {"azp": str(client_id), "oid": str(principal), "scp": None}
+            for change in (
+                {"azp": "wrong"},
+                {"oid": "wrong"},
+                {"aud": "wrong"},
+                {"scp": "access_as_user"},
+                {"exp": 1},
+            ):
+                bad = directory.token(**{**claims, **change})
+                assert (
+                    await client.post(path, headers={"Authorization": "Bearer " + bad})
+                ).status_code == 403
+            tick.assert_not_called()
+            client.headers["Authorization"] = "Bearer " + directory.token(**claims)
+            assert (await client.get("/api/v1/me")).status_code == 401
+            assert (await client.post(path)).json() == {
+                "workflows": 1,
+                "reconciliation": 2,
+            }
+            tick.assert_awaited_once()

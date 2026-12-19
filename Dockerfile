@@ -31,3 +31,9 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready', timeout=3).close()"]
 CMD ["uvicorn", "integrateiq.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+
+# Release uses the dashboard built by the locked npm build in CI.
+FROM runtime AS release
+COPY frontend/dist/ /app/dashboard/
+
+FROM runtime AS development

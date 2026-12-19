@@ -9,3 +9,5 @@
 
 !src/**/*.wsdl
 !src/**/*.xsd
+
+!frontend/dist/**

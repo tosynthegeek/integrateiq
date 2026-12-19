@@ -2,6 +2,8 @@
 
 import asyncio
 from time import monotonic
+from typing import Any
+from uuid import UUID
 
 import httpx
 import jwt
@@ -58,7 +60,7 @@ class Verifier:
                 raise KeysUnavailable
             return self.keys.get(kid)
 
-    async def subject(self, token: str) -> str | None:
+    async def _claims(self, token: str) -> dict[str, Any] | None:
         if len(token) > 16384:
             return None
         try:
@@ -76,21 +78,38 @@ class Verifier:
                 audience=str(self.config.api_id),
                 issuer=self.config.issuer,
                 options={
-                    "require": ["exp", "iat", "nbf", "sub", "tid", "azp", "scp", "ver"],
+                    "require": ["exp", "iat", "nbf", "sub", "tid", "azp", "ver"],
                     "strict_aud": True,
                 },
             )
             if (
                 claims["ver"] == "2.0"
                 and claims["tid"] == str(self.config.tenant_id)
-                and claims["azp"] == str(self.config.client_id)
-                and isinstance(claims["scp"], str)
-                and "access_as_user" in claims["scp"].split()
                 and all(type(claims[name]) is int for name in ("exp", "iat", "nbf"))
                 and isinstance(claims["sub"], str)
                 and 0 < len(claims["sub"]) <= 255
             ):
-                return claims["sub"]
+                return claims
         except jwt.PyJWTError, TypeError, ValueError, OverflowError, RecursionError:
             return None
         return None
+
+    async def subject(self, token: str) -> str | None:
+        claims = await self._claims(token)
+        if (
+            claims
+            and claims["azp"] == str(self.config.client_id)
+            and isinstance(claims.get("scp"), str)
+            and "access_as_user" in claims["scp"].split()
+        ):
+            return claims["sub"]
+        return None
+
+    async def timer(self, token: str, client: UUID, principal: UUID) -> bool:
+        claims = await self._claims(token)
+        return bool(
+            claims
+            and "scp" not in claims
+            and claims.get("oid") == str(principal)
+            and claims["azp"] == str(client)
+        )

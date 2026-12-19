@@ -7,7 +7,8 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from integrateiq.infrastructure.broker import Broker, DeadLetterReason
+from integrateiq.infrastructure import telemetry
+from integrateiq.infrastructure.broker import Broker, DeadLetterReason, Delivery
 from integrateiq.modules.executions import service
 
 type Handler = Callable[[service.Claim], Coroutine[Any, Any, service.Result]]
@@ -23,6 +24,21 @@ async def consume_next(
     delivery = await broker.receive()
     if delivery is None:
         return False
+    with telemetry.span(
+        "queue.consume",
+        upstream=delivery.traceparent,
+        execution=delivery.message.execution_id,
+    ):
+        return await _consume(sessions, broker, owner, handler, delivery)
+
+
+async def _consume(
+    sessions: async_sessionmaker[AsyncSession],
+    broker: Broker,
+    owner: UUID,
+    handler: Handler,
+    delivery: Delivery,
+) -> bool:
     if delivery.message.message_type != service.REQUESTED:
         await broker.dead_letter(delivery, DeadLetterReason.UNSUPPORTED_MESSAGE)
         return True
@@ -50,7 +66,9 @@ async def consume_next(
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
-    async with sessions.begin() as session:
-        await service.finish(session, claim, result)
+    with telemetry.span("execution.persist"):
+        async with sessions.begin() as session:
+            await service.finish(session, claim, result)
+    telemetry.count("execution.transitions", outcome=result.outcome.value)
     await broker.acknowledge(delivery)
     return True

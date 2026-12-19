@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
     Index,
+    String,
     func,
     select,
     text,
@@ -16,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
 
+from integrateiq.infrastructure import telemetry
 from integrateiq.infrastructure.broker import (
     DeadLetterReason,
     Delivery,
@@ -58,6 +60,7 @@ class LocalJob(Base):
     execution_id: Mapped[UUID]
     generation: Mapped[int]
     message_type: Mapped[str]
+    traceparent: Mapped[str | None] = mapped_column(String(55))
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # Starts at due_at and moves to the lease expiry on receive or renewal.
     available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -103,6 +106,7 @@ class LocalBroker:
                     message_type=message.message_type,
                     due_at=message.due_at,
                     available_at=message.due_at,
+                    traceparent=telemetry.parent(),
                 )
                 .on_conflict_do_nothing(
                     index_elements=[LocalJob.organization_id, LocalJob.message_id]
@@ -150,7 +154,11 @@ class LocalBroker:
                 job.delivery_count += 1
                 job.available_at = now + self.lease
                 return Delivery(
-                    job.message(), token, job.delivery_count, job.available_at
+                    job.message(),
+                    token,
+                    job.delivery_count,
+                    job.available_at,
+                    job.traceparent,
                 )
 
     async def _locked(
@@ -178,7 +186,11 @@ class LocalBroker:
             job, now = await self._locked(session, delivery)
             job.available_at = now + self.lease
             return Delivery(
-                job.message(), delivery.token, job.delivery_count, job.available_at
+                job.message(),
+                delivery.token,
+                job.delivery_count,
+                job.available_at,
+                job.traceparent,
             )
 
     async def acknowledge(self, delivery: Delivery) -> None:
