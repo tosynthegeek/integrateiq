@@ -24,5 +24,5 @@ if [ "${ACCEPT_EULA:-N}" = Y ]; then
     sh tests/sqlserver/run.sh
     sh tests/servicebus/run.sh
 else
-    echo 'SQL Server reporting and Service Bus emulator suites omitted. Review the licenses in README.md.'
+    echo 'SQL Server reporting and Service Bus emulator suites omitted. Review the licenses in docs/reliability.md.'
 fi

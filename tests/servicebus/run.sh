@@ -2,11 +2,12 @@
 # Run from the project root with the local PostgreSQL service running.
 set -eu
 if [ "${ACCEPT_EULA:-N}" != Y ]; then
-    echo "Review the Service Bus emulator and SQL Server Linux licenses in README.md." >&2
+    echo "Review the Service Bus emulator and SQL Server Linux licenses in docs/reliability.md." >&2
     exit 1
 fi
 
-export MSSQL_SA_PASSWORD="Sb!7$(openssl rand -hex 20)"
+MSSQL_SA_PASSWORD="Sb!7$(openssl rand -hex 20)"
+export MSSQL_SA_PASSWORD
 emulator_compose() {
     docker compose -p "integrateiq-servicebus-tests-$$" -f tests/servicebus/compose.yaml "$@"
 }

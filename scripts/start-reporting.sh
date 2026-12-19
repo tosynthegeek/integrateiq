@@ -2,7 +2,7 @@
 # Keep the local administrator password separate from API and worker settings.
 set -eu
 if [ "${ACCEPT_EULA:-N}" != Y ]; then
-    echo "Review the SQL Server Linux license in README.md before starting." >&2
+    echo "Review the SQL Server Linux license in docs/connectors.md before starting." >&2
     exit 1
 fi
 umask 077
