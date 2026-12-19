@@ -21,6 +21,15 @@ manual migration job, core applications and optional AI. After upgrading local
 Compose PostgreSQL, `sh tests/check_grants.sh` checks grants with disposable
 roles and rolls back. No target subscription or remote state is used by these checks.
 
+After changing the AzureRM version, refresh the lock file for Linux CI and
+Intel macOS from the repository root. Include another `-platform` argument
+for any additional development platform. Review the signed package results
+and commit the updated lock file with the version change.
+
+```sh
+terraform -chdir=infra providers lock -platform=linux_amd64 -platform=darwin_amd64
+```
+
 ## Prepare an environment
 
 1. Choose a unique lowercase prefix of 6–13 characters. Confirm regional support
