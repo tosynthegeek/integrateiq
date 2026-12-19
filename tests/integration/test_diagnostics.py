@@ -463,3 +463,27 @@ async def test_concurrent_admission_and_demotion_during_routing(
         await role("operator")
     snapshot = (await client.get(url)).json()
     assert snapshot["history"] == [] and snapshot["revision"] == 1
+
+
+async def test_switch_does_not_send_pending_evidence_to_new_provider(
+    client: AsyncClient, sessions: Sessions, app_settings: Settings
+) -> None:
+    path = await failure(client, sessions)
+    url = path + "/diagnose"
+    previous = (await client.post(url, json=FIRST)).json()
+    app_settings.ai_backend = "ollama"
+    app_settings.ai_ollama_model = "demo:1"
+    with patch.object(provider, "assess") as call:
+        assert await queue.process(sessions, app_settings)
+        call.assert_not_awaited()
+    async with sessions() as db:
+        stale = await db.get(Diagnosis, (NORTH, UUID(previous["id"])))
+        assert stale and stale.status == "stale"
+    assert (await client.get(path + "/diagnosis")).json()["status"] == "idle"
+    current = (await client.post(url, json=FIRST)).json()
+    assert current["id"] != previous["id"] and current["deployment"] == "demo:1"
+    app_settings.ai_ollama_model = "demo:2"
+    with patch.object(provider, "assess") as call:
+        assert await queue.process(sessions, app_settings)
+        call.assert_not_awaited()
+    assert (await client.get(path + "/diagnosis")).json()["status"] == "idle"

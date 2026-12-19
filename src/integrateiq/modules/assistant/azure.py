@@ -2,24 +2,27 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from uuid import UUID
 
 from azure.identity.aio import ManagedIdentityCredential, get_bearer_token_provider
 from azure.search.documents.aio import SearchClient
 from azure.search.documents.models import VectorizedQuery
 from openai import AsyncOpenAI
+from pydantic import BaseModel
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from integrateiq.core.config import Settings
 from integrateiq.modules.assistant import documents
-from integrateiq.modules.assistant.diagnosis import Assessment
 from integrateiq.modules.assistant.models import Chunk, Document
 
 
 @asynccontextmanager
 async def client(settings: Settings) -> AsyncIterator[AsyncOpenAI]:
-    if settings.ai_backend != "azure" or not settings.azure_openai_endpoint:
+    if not settings.azure_openai_endpoint or (
+        settings.ai_backend != "azure" and settings.retrieval_backend != "azure"
+    ):
         raise ValueError("Azure AI disabled")
     async with ManagedIdentityCredential(
         client_id=str(settings.azure.client_id) if settings.azure else None
@@ -36,24 +39,35 @@ async def client(settings: Settings) -> AsyncIterator[AsyncOpenAI]:
             yield sdk
 
 
-async def complete(
-    settings: Settings, prompt: str, payload: str
-) -> tuple[Assessment, int]:
-    assert settings.azure_openai_chat_deployment
-    async with client(settings) as sdk:
-        result = await sdk.chat.completions.parse(
-            model=settings.azure_openai_chat_deployment,
-            messages=[
-                {"role": "system", "content": prompt},
-                {"role": "user", "content": payload},
-            ],
-            response_format=Assessment,
-            max_completion_tokens=512,
-        )
-    parsed = result.choices[0].message.parsed
-    if not parsed or not result.usage:
-        raise ValueError("Missing structured answer or usage")
-    return parsed, result.usage.total_tokens
+@dataclass(frozen=True)
+class AzureChat:
+    settings: Settings
+
+    async def complete[T: BaseModel](
+        self, prompt: str, content: str, schema: type[T], *, limit: int
+    ) -> tuple[T, int]:
+        assert self.settings.azure_openai_chat_deployment
+        async with client(self.settings) as sdk:
+            result = await sdk.chat.completions.parse(
+                model=self.settings.azure_openai_chat_deployment,
+                messages=[
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": content},
+                ],
+                response_format=schema,
+                max_completion_tokens=limit,
+            )
+        [choice] = result.choices
+        parsed = choice.message.parsed
+        if (
+            choice.finish_reason != "stop"
+            or not isinstance(parsed, schema)
+            or not result.usage
+            or type(result.usage.total_tokens) is not int
+            or not 0 <= result.usage.total_tokens <= 2**31 - 1
+        ):
+            raise ValueError("Missing structured answer or invalid usage")
+        return parsed, result.usage.total_tokens
 
 
 @asynccontextmanager

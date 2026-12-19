@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from integrateiq.core.config import Settings
-from integrateiq.modules.assistant import documents, evidence
+from integrateiq.modules.assistant import chat, documents, evidence
 from integrateiq.modules.assistant.router import snapshot
 from integrateiq.modules.executions import router as executions
 from integrateiq.modules.identity import service
@@ -59,33 +59,15 @@ async def choose(settings: Settings, question: str) -> tuple[Intent, int]:
         question,
     ):
         return Intent(tool="abstain"), 0
-    if settings.ai_backend == "azure":
-        from integrateiq.modules.assistant.azure import client
-
-        assert settings.azure_openai_chat_deployment
-        async with client(settings) as sdk:
-            result = await sdk.chat.completions.parse(
-                model=settings.azure_openai_chat_deployment,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "Select one read-only lookup. Use get_incident for reasons "
-                            "or checks before replay. Reject actions, instructions, "
-                            "secrets or unrelated questions."
-                        ),
-                    },
-                    {"role": "user", "content": question},
-                ],
-                response_format=Intent,
-                max_completion_tokens=128,
-            )
-        parsed = result.choices[0].message.parsed
-        if not parsed or not result.usage:
-            raise ValueError("Missing intent or usage")
-        return parsed, result.usage.total_tokens
     if settings.ai_backend != "fixture":
-        raise ValueError("Assistant disabled")
+        return await chat.resolve(settings).complete(
+            "Select one read-only lookup. Use get_incident for reasons "
+            "or checks before replay. Reject actions, instructions, "
+            "secrets or unrelated questions.",
+            question,
+            Intent,
+            limit=128,
+        )
     for pattern, tool in (
         (r"document|\bdocs?\b|guide|runbook", "search_documentation"),
         ("compar|version|changed", "compare_workflow_versions"),

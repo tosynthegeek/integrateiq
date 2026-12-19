@@ -1,3 +1,4 @@
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Self
 from uuid import UUID
@@ -15,18 +16,19 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 
+def header_safe(value: SecretStr) -> SecretStr:
+    token = value.get_secret_value()
+    if not token or not token.isascii() or not token.isprintable() or " " in token:
+        raise ValueError("Invalid credential format")
+    return value
+
+
 class RestCredential(BaseModel):
     origin: str
     auth_type: Literal["bearer", "api_key"]
     value: SecretStr
 
-    @field_validator("value")
-    @classmethod
-    def header_safe(cls, value: SecretStr) -> SecretStr:
-        token = value.get_secret_value()
-        if not token or not token.isascii() or not token.isprintable() or " " in token:
-            raise ValueError("Invalid credential format")
-        return value
+    _validate_value = field_validator("value")(header_safe)
 
 
 class WebhookEndpoint(BaseModel):
@@ -66,6 +68,13 @@ class AzureConfig(BaseModel):
     webhooks: dict[UUID, WebhookBinding] = Field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class ChatTarget:
+    endpoint: str
+    model: str
+    key: SecretStr | None = field(default=None, repr=False)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", hide_input_in_errors=True
@@ -85,7 +94,21 @@ class Settings(BaseSettings):
         default="executions", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,128}$"
     )
     assistant_retention_hours: int = Field(default=24, ge=1, le=720)
-    ai_backend: Literal["disabled", "fixture", "azure"] = "disabled"
+    ai_backend: Literal[
+        "disabled", "fixture", "azure", "gemini", "ollama", "openai"
+    ] = "disabled"
+    ai_gemini_model: str | None = Field(
+        default=None, pattern=r"^[a-zA-Z0-9_.-]{1,100}$"
+    )
+    ai_gemini_api_key: SecretStr | None = None
+    ai_openai_model: str | None = Field(
+        default=None, pattern=r"^[a-zA-Z0-9_.-]{1,100}$"
+    )
+    ai_openai_api_key: SecretStr | None = None
+    ai_ollama_model: str | None = Field(
+        default=None, pattern=r"^[a-zA-Z0-9_.:/-]{1,128}$"
+    )
+    ai_ollama_host: Literal["127.0.0.1", "host.docker.internal"] = "127.0.0.1"
     retrieval_backend: Literal["postgres", "azure"] = "postgres"
     azure_openai_endpoint: str | None = Field(
         default=None, pattern=r"^https://[a-z0-9-]+\.openai\.azure\.com/?$"
@@ -123,22 +146,51 @@ class Settings(BaseSettings):
         "postgresql+asyncpg://integrateiq:localdev@127.0.0.1:55432/integrateiq"
     )
 
+    @property
+    def chat_target(self) -> ChatTarget | None:
+        """Resolve only the selected provider. Never reuse another provider's key."""
+        if self.ai_backend in {"disabled", "fixture"}:
+            return None
+        if self.ai_backend == "azure":
+            if not self.azure_openai_endpoint or not self.azure_openai_chat_deployment:
+                raise ValueError("Azure requires an endpoint and chat deployment")
+            return ChatTarget(
+                self.azure_openai_endpoint, self.azure_openai_chat_deployment
+            )
+        if self.ai_backend == "ollama":
+            if self.app_env not in {"development", "test"} or not self.ai_ollama_model:
+                raise ValueError("Ollama requires a local environment and model")
+            return ChatTarget(
+                f"http://{self.ai_ollama_host}:11434/v1/", self.ai_ollama_model
+            )
+        if self.ai_backend == "gemini":
+            endpoint = "https://generativelanguage.googleapis.com/v1beta/openai/"
+            model, key = self.ai_gemini_model, self.ai_gemini_api_key
+        elif self.ai_backend == "openai":
+            endpoint = "https://api.openai.com/v1/"
+            model, key = self.ai_openai_model, self.ai_openai_api_key
+        else:
+            raise ValueError("Unsupported AI backend")
+        if not model or not key:
+            raise ValueError(f"{self.ai_backend} requires a model and API key")
+        return ChatTarget(endpoint, model, header_safe(key))
+
     @model_validator(mode="after")
     def validate_environment(self) -> Self:
         local = self.app_env in {"development", "test"}
         if self.ai_backend == "fixture" and not local:
             raise ValueError("Fixture diagnosis requires development or test")
-        if self.ai_backend == "azure" and not (
-            self.azure_openai_endpoint and self.azure_openai_chat_deployment
-        ):
-            raise ValueError("Azure diagnosis requires an endpoint and chat deployment")
+        target = self.chat_target
         if self.retrieval_backend == "azure" and not (
-            self.ai_backend == "azure"
+            target
+            and self.azure_openai_endpoint
             and self.azure_search_endpoint
             and self.azure_search_index
             and self.azure_openai_embedding_deployment
         ):
-            raise ValueError("Azure retrieval requires Azure AI, index and embeddings")
+            raise ValueError(
+                "Azure retrieval requires a model, endpoint, index and embeddings"
+            )
         if self.broker_backend == "emulator" and not local:
             raise ValueError("The Service Bus emulator requires development or test")
         if self.broker_backend == "service_bus" and not self.service_bus_namespace:

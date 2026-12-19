@@ -202,7 +202,7 @@ Environment variables take precedence over the file.
 | `BROKER_BACKEND` | Worker transport. Defaults to `local` (PostgreSQL). Choose `emulator` for host Python with the loopback emulator or `service_bus` for Azure. |
 | `SERVICE_BUS_QUEUE` | Queue name for the emulator or Azure. Defaults to `executions`. |
 | `SERVICE_BUS_NAMESPACE` | Required for `service_bus`. Supply the namespace name without a domain or connection string. |
-| `AI_BACKEND` | Defaults to `disabled`. Choose `fixture` in development or tests, or `azure` for managed-identity inference. |
+| `AI_BACKEND` | Defaults to `disabled`. [Select a provider](#switch-ai-providers) for diagnosis and assistant questions. |
 | `RETRIEVAL_BACKEND` | Defaults to `postgres` keyword retrieval. The `azure` option requires Azure AI Search and Azure embeddings. |
 | `AUTH_BACKEND` | Defaults to `disabled`, so protected routes reject all credentials. Use `local_dev` only in development or test, or `entra` for Microsoft sign-in. |
 | `ENTRA` | JSON with the directory, API and SPA application IDs. Required for `entra`. |
@@ -1208,7 +1208,7 @@ The API accepts the same tenant and bearer headers as diagnosis.
 | Search documents for ERP | Up to four active PostgreSQL excerpts. Treat document contents as untrusted text. |
 | Show reconciliation findings | `run_id`, first 10 finding types and IDs without record keys |
 
-In Azure mode the API identity needs inference access. Only the current
+Azure OpenAI requires inference access for the API identity. Only the current
 question goes to the intent classifier. Keep secrets, personal data and raw
 events out of questions. The server validates IDs separately and rechecks
 permissions before the lookup. Each turn permits one lookup, up to 320
@@ -1220,6 +1220,58 @@ immediately. The diagnostics worker removes expired rows in batches of 100.
 Run `python -m integrateiq.workers.diagnostics --once` for one cleanup batch
 even when AI is disabled. Reference changes hide earlier incident and
 document answers. Stored snapshots remain until cleanup.
+
+### Switch AI providers
+
+The API classifies assistant questions and the diagnostics worker assesses
+incidents. Both use the same `AI_BACKEND`. Configure each provider once,
+then change that selector and restart both processes. This is a deployment
+setting shared by all tenants. Users cannot choose an endpoint in a request.
+
+| `AI_BACKEND` | Settings for the selected profile |
+| --- | --- |
+| `disabled` | Default. Workflows run independently. |
+| `fixture` | Offline rules for development and tests. |
+| `ollama` | Set `AI_OLLAMA_MODEL` to an installed local model tag. Development and tests only. |
+| `gemini` | Set `AI_GEMINI_MODEL` and `AI_GEMINI_API_KEY`. |
+| `openai` | Set `AI_OPENAI_MODEL` and `AI_OPENAI_API_KEY`. |
+| `azure` | Set `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_CHAT_DEPLOYMENT`. Requires managed identity. |
+
+Use an ignored local `.env` or inject secrets through the deployment environment.
+Choose a model supporting strict JSON Schema output, completion limits and
+token usage. See the [Gemini](https://ai.google.dev/gemini-api/docs/openai)
+and [Ollama](https://docs.ollama.com/api/openai-compatibility) compatibility
+references. For the [Gemini unpaid tier](https://ai.google.dev/gemini-api/terms),
+use only synthetic demo data. Check the provider's terms before sending
+operator questions or approved documentation.
+
+For example, with `AI_OLLAMA_MODEL` already set, switch a local Compose
+installation to Ollama, then return to the offline fixture when finished.
+
+```sh
+AI_BACKEND=ollama docker compose up -d --build api diagnostics
+AI_BACKEND=fixture docker compose up -d api diagnostics
+```
+
+Host Python uses `127.0.0.1:11434`. Compose uses
+`host.docker.internal:11434` and needs a reachable host service. Keep the
+model server private. Use host Python if the server only accepts loopback.
+Cloud requests can incur charges. There is no automatic fallback to a
+different provider. Changing the model or provider isolates earlier diagnoses
+and makes pending jobs stale. Request a fresh diagnosis after switching.
+Rotating a key alone preserves existing diagnoses.
+
+Keep `RETRIEVAL_BACKEND=postgres` for built-in search with any model.
+[Azure hybrid retrieval](#optional-azure-adapters) is independently selectable
+for live models and sends document text to Azure for indexing. The checked-in
+Terraform AI option still provisions Azure OpenAI and Azure AI Search together.
+
+To add a provider, define its validated settings and target in
+[config.py](src/integrateiq/core/config.py). Reuse the Chat Completions
+adapter or implement [Chat.complete](src/integrateiq/modules/assistant/chat.py)
+and register it in `resolve`. Update Compose, the evaluation CLI and
+[provider tests](tests/unit/test_diagnosis.py). The application owns
+authorization, evidence selection, citation checks and approval.
 
 ### Evaluate diagnosis
 
@@ -1233,11 +1285,12 @@ model tokens and zero inference cost. These are contract checks using the
 same classifier on both sides. PostgreSQL integration tests separately
 verify tenant isolation and access after revocation.
 
-With explicit approval for paid calls, an Azure configuration and an
-authorized managed identity, append `--azure` for a separate model run.
-Check `failed_cases` and deployment usage before comparing scores. Token totals
-cover returned usage. Azure cost is reported as unknown and must be checked
-against the deployment bill. No paid results are included here.
+For a live check, explicitly append `--provider ollama`, `--provider gemini`,
+`--provider openai` or `--provider azure`. The name must match `AI_BACKEND`.
+The existing `--azure` flag still works. This sends ten synthetic cases to
+the configured model and may incur charges. Without a flag the evaluation
+always uses offline fixtures. Inspect `failed_cases`, citation counts and
+accuracy. Live cost is reported as unknown.
 
 ### Optional Azure adapters
 

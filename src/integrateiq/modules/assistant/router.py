@@ -102,6 +102,7 @@ async def diagnose(
     )
     if recent and recent >= 10:
         raise HTTPException(429, "Diagnostic request limit reached")
+    target = settings.chat_target
     job = Diagnosis(
         organization_id=tenant,
         incident_id=incident.id,
@@ -109,11 +110,7 @@ async def diagnose(
         occurrence=incident.occurrence_count,
         corpus=corpus,
         requested_by=user.id,
-        deployment=(
-            "fixture"
-            if settings.ai_backend == "fixture"
-            else settings.azure_openai_chat_deployment
-        ),
+        deployment=target.model if target else "fixture",
         configuration=queue.configuration(settings),
         prompt_version=diagnosis.PROMPT_VERSION,
     )

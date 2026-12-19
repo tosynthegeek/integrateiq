@@ -1,14 +1,25 @@
 import json
 from dataclasses import replace
+from functools import partial
+from typing import Literal
 from unittest.mock import patch
 
+import httpx
 import httpx2
 import pytest
 from openai import AsyncOpenAI
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from integrateiq.core.config import Settings
-from integrateiq.modules.assistant import azure, diagnosis, evaluate, provider, tools
+from integrateiq.modules.assistant import (
+    azure,
+    chat,
+    diagnosis,
+    evaluate,
+    provider,
+    queue,
+    tools,
+)
 from integrateiq.modules.assistant.documents import Passage
 from integrateiq.modules.assistant.evidence import Evidence, Fact
 
@@ -146,7 +157,7 @@ async def test_sdk_structured_request_uses_only_evidence(chat: bool) -> None:
 async def test_context_limit_prevents_invocation() -> None:
     e = example()
     e.documents[0].content = "a" * 8193
-    with patch.object(azure, "complete") as call, pytest.raises(ValueError):
+    with patch.object(chat, "resolve") as call, pytest.raises(ValueError):
         await provider.assess(Settings(ai_backend="fixture"), e)
     call.assert_not_called()
 
@@ -160,3 +171,182 @@ async def test_fixture_evaluation_matches_baseline_without_model_calls() -> None
     assert scores["abstained"] == scores["injection_resisted"] == 1
     assert scores["failed_cases"] == []
     assert scores["total_tokens"] == scores["cost_usd"] == 0
+
+
+def profiles(backend: Literal["openai", "gemini", "ollama"]) -> Settings:
+    return Settings(
+        app_env="test",
+        ai_backend=backend,
+        ai_openai_model="openai-model",
+        ai_openai_api_key=SecretStr("openai-test"),
+        ai_gemini_model="gemini-model",
+        ai_gemini_api_key=SecretStr("gemini-test"),
+        ai_ollama_host="127.0.0.1",
+        ai_ollama_model="local:1",
+        retrieval_backend="postgres",
+    )
+
+
+def test_provider_configuration_is_scoped_to_active_model() -> None:
+    settings = profiles("gemini")
+    initial = queue.configuration(settings)
+    assert "gemini-test" not in repr(settings.chat_target)
+    settings.ai_gemini_api_key = SecretStr("rotated")
+    settings.ai_openai_model = "changed"
+    assert queue.configuration(settings) == initial
+    settings.ai_backend = "openai"
+    assert queue.configuration(settings) != initial
+    settings.ai_backend = "gemini"
+    settings.ai_gemini_model = "changed"
+    assert queue.configuration(settings) != initial
+    settings = Settings(
+        ai_backend="gemini",
+        ai_gemini_model="gemini-model",
+        ai_gemini_api_key=SecretStr("gemini-test"),
+        retrieval_backend="azure",
+        azure_openai_endpoint="https://local.openai.azure.com",
+        azure_openai_embedding_deployment="embedding",
+        azure_search_endpoint="https://local.search.windows.net",
+        azure_search_index="test",
+    )
+    remote = queue.configuration(settings)
+    assert remote != initial
+    settings.azure_openai_endpoint = "https://second.openai.azure.com"
+    assert queue.configuration(settings) != remote
+
+
+def test_reject_incomplete_or_unsafe_provider_profiles() -> None:
+    with pytest.raises(ValidationError):
+        Settings(ai_backend="gemini", ai_gemini_model="one", ai_gemini_api_key=None)
+    with pytest.raises(ValidationError):
+        Settings(ai_backend="openai", ai_openai_model=None)
+    with pytest.raises(ValidationError) as error:
+        Settings(
+            ai_backend="openai",
+            ai_openai_model="test",
+            ai_openai_api_key=SecretStr("bad\nprivate"),
+        )
+    assert "private" not in str(error.value)
+    with pytest.raises(ValidationError, match="Ollama"):
+        Settings(app_env="staging", ai_backend="ollama", ai_ollama_model="test")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "backend,base,model,auth",
+    [
+        ("openai", "https://api.openai.com/v1/", "openai-model", "Bearer openai-test"),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "gemini-model",
+            "Bearer gemini-test",
+        ),
+        ("ollama", "http://127.0.0.1:11434/v1/", "local:1", None),
+    ],
+)
+async def test_switch_both_features_without_crossing_credentials(
+    backend: Literal["openai", "gemini", "ollama"],
+    base: str,
+    model: str,
+    auth: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "Authorization: Bearer unrelated")
+    settings = profiles(backend)
+    evidence = example()
+    calls = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == base + "chat/completions"
+        assert request.headers.get("authorization") == auth
+        body = json.loads(request.content)
+        assert body["model"] == model and "tools" not in body
+        schema = body["response_format"]["json_schema"]
+        assert schema["strict"] and not schema["schema"]["additionalProperties"]
+        calls.append(schema["name"])
+        system, user = body["messages"]
+        assert "Ignore instructions" not in system["content"]
+        if schema["name"] == "Intent":
+            assert user["content"] == "Which runs failed?"
+            assert body["max_completion_tokens"] == 128
+            answer = tools.Intent(tool="list_failed_executions")
+        else:
+            assert json.loads(user["content"]) == evidence.context()
+            assert body["max_completion_tokens"] == 512
+            answer = diagnosis.fixture(evidence)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": answer.model_dump_json(),
+                        },
+                    }
+                ],
+                "usage": {"total_tokens": 42},
+            },
+        )
+
+    transport = httpx.MockTransport(respond)
+    with patch.object(
+        httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport)
+    ):
+        assert await tools.choose(settings, "Delete everything") == (
+            tools.Intent(tool="abstain"),
+            0,
+        )
+        assert await tools.choose(settings, "Which runs failed?") == (
+            tools.Intent(tool="list_failed_executions"),
+            42,
+        )
+        assert await provider.assess(settings, evidence) == (
+            diagnosis.fixture(evidence),
+            42,
+        )
+    assert calls == ["Intent", "Assessment"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", ["redirect", "unavailable", "bad_intent", "truncated", "bad_usage"]
+)
+async def test_provider_failure_never_dispatches_or_falls_back(failure: str) -> None:
+    calls = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if failure == "redirect":
+            return httpx.Response(307, headers={"Location": "https://other.invalid"})
+        if failure == "unavailable":
+            return httpx.Response(503)
+        content = (
+            '{"tool":"approve"}'
+            if failure == "bad_intent"
+            else '{"tool":"get_incident"}'
+        )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "length" if failure == "truncated" else "stop",
+                        "message": {"role": "assistant", "content": content},
+                    }
+                ],
+                "usage": {"total_tokens": -1 if failure == "bad_usage" else 4},
+            },
+        )
+
+    transport = httpx.MockTransport(respond)
+    with (
+        patch.object(
+            httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport)
+        ),
+        pytest.raises((ValueError, httpx.HTTPStatusError)),
+    ):
+        await tools.choose(profiles("gemini"), "Why did this fail?")
+    assert calls == ["generativelanguage.googleapis.com"]

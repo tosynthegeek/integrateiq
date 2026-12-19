@@ -1,4 +1,4 @@
-"""Synthetic diagnosis checks. Use --azure only for an explicitly paid evaluation."""
+"""Synthetic diagnosis checks. Live evaluation requires an explicit provider."""
 
 import argparse
 import asyncio
@@ -113,15 +113,20 @@ async def evaluate(settings: Settings) -> dict[str, object]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--azure", action="store_true")
+    live = parser.add_mutually_exclusive_group()
+    live.add_argument(
+        "--provider",
+        choices=("azure", "gemini", "ollama", "openai"),
+        help="Use the matching configured model. May incur charges.",
+    )
+    live.add_argument("--azure", dest="provider", action="store_const", const="azure")
     args = parser.parse_args()
-    config = (
-        Settings()
-        if args.azure
-        else Settings(
+    if args.provider:
+        config = Settings()
+        if config.ai_backend != args.provider:
+            parser.error("Requested provider must match AI_BACKEND")
+    else:
+        config = Settings(
             app_env="test", ai_backend="fixture", retrieval_backend="postgres"
         )
-    )
-    if args.azure and config.ai_backend != "azure":
-        parser.error("Set AI_BACKEND=azure and configure a chat deployment")
     print(json.dumps(asyncio.run(evaluate(config)), indent=2))

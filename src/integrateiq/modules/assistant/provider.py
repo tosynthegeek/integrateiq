@@ -3,7 +3,7 @@
 import json
 
 from integrateiq.core.config import Settings
-from integrateiq.modules.assistant import diagnosis
+from integrateiq.modules.assistant import chat, diagnosis
 from integrateiq.modules.assistant.evidence import Evidence
 
 PROMPT = """Classify the failure using only the supplied observations.
@@ -22,8 +22,6 @@ async def assess(
         raise ValueError("Evidence exceeds context limit")
     if settings.ai_backend == "fixture":
         return diagnosis.fixture(evidence), 0
-    if settings.ai_backend == "azure":
-        from integrateiq.modules.assistant.azure import complete
-
-        return await complete(settings, PROMPT, payload)
-    raise ValueError("Diagnosis disabled")
+    return await chat.resolve(settings).complete(
+        PROMPT, payload, diagnosis.Assessment, limit=512
+    )

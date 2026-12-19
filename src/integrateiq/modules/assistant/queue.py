@@ -24,20 +24,23 @@ type Sessions = async_sessionmaker[AsyncSession]
 
 
 def configuration(settings: Settings) -> str:
-    return sha256(
-        repr(
-            (
-                diagnosis.PROMPT_VERSION,
-                settings.ai_backend,
-                settings.retrieval_backend,
-                settings.azure_openai_endpoint,
-                settings.azure_openai_chat_deployment,
-                settings.azure_openai_embedding_deployment,
-                settings.azure_search_endpoint,
-                settings.azure_search_index,
-            )
-        ).encode()
-    ).hexdigest()
+    target = settings.chat_target
+    remote = settings.retrieval_backend == "azure"
+    # Preserve existing Azure and fixture fingerprints. A separate embedding
+    # endpoint matters only if it isn't already the inference endpoint.
+    fields = [
+        diagnosis.PROMPT_VERSION,
+        settings.ai_backend,
+        settings.retrieval_backend,
+        target.endpoint if target else None,
+        target.model if target else None,
+        settings.azure_openai_embedding_deployment if remote else None,
+        settings.azure_search_endpoint if remote else None,
+        settings.azure_search_index if remote else None,
+    ]
+    if remote and target and target.endpoint != settings.azure_openai_endpoint:
+        fields.append(settings.azure_openai_endpoint)
+    return sha256(repr(tuple(fields)).encode()).hexdigest()
 
 
 async def valid(

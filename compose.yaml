@@ -1,3 +1,18 @@
+x-assistant: &assistant
+  AI_BACKEND: ${AI_BACKEND:-disabled}
+  AI_GEMINI_MODEL:
+  AI_GEMINI_API_KEY:
+  AI_OPENAI_MODEL:
+  AI_OPENAI_API_KEY:
+  AI_OLLAMA_MODEL:
+  AI_OLLAMA_HOST: host.docker.internal
+  RETRIEVAL_BACKEND: ${RETRIEVAL_BACKEND:-postgres}
+  AZURE_OPENAI_ENDPOINT:
+  AZURE_OPENAI_CHAT_DEPLOYMENT:
+  AZURE_OPENAI_EMBEDDING_DEPLOYMENT:
+  AZURE_SEARCH_ENDPOINT:
+  AZURE_SEARCH_INDEX:
+
 services:
   api:
     build: .
@@ -5,7 +20,7 @@ services:
     environment:
       APP_ENV: development
       ASSISTANT_RETENTION_HOURS: ${ASSISTANT_RETENTION_HOURS:-24}
-      AI_BACKEND: ${AI_BACKEND:-disabled}
+      <<: *assistant
       AUTH_BACKEND: ${AUTH_BACKEND:-disabled}
       ENTRA:
       LOCAL_AUTH_TOKENS:
@@ -34,7 +49,7 @@ services:
     command: ["python", "-m", "integrateiq.workers.diagnostics"]
     environment:
       APP_ENV: development
-      AI_BACKEND: ${AI_BACKEND:-disabled}
+      <<: *assistant
       DATABASE_URL: postgresql+asyncpg://integrateiq:localdev@postgres:5432/integrateiq
     depends_on:
       postgres:
