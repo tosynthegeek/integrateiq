@@ -15,25 +15,25 @@ const stages = [
     name: "Verify payment",
     protocol: "REST",
     detail:
-      "Check that the existing payment is marked paid and matches the order amount and currency.",
+      "IntegrateIQ checks that the customer paid the correct amount in the expected currency. This step never charges the customer.",
   },
   {
     name: "Create order",
     protocol: "SOAP",
     detail:
-      "Map the order to the ERP contract and request one purchase order using a stable order ID.",
+      "IntegrateIQ converts the order into the format the ERP expects and requests a purchase order using the store’s order ID.",
   },
   {
     name: "Record payment",
     protocol: "PostgreSQL",
     detail:
-      "Record the amount and ERP reference in the accounting ledger under the original order ID.",
+      "IntegrateIQ records the payment in the accounting ledger and links it to the purchase order.",
   },
   {
     name: "Send shipment",
     protocol: "SFTP",
     detail:
-      "Publish a shipment CSV with both references, then verify the delivered file against its digest.",
+      "IntegrateIQ uploads a CSV file to the shipping partner and checks that the delivered file matches the original.",
   },
 ];
 
@@ -54,10 +54,11 @@ function Review({
     return (
       <section className="review-card" aria-label="Sample AI diagnosis">
         <h2>AI diagnosis</h2>
-        <h3>ERP contract mismatch</h3>
+        <h3>The order is missing a required field</h3>
         <p>
-          The ERP rejected the order because its new schema requires <code>CostCenter</code>. The
-          published mapping omits that field. Accounting and shipping never started.
+          The ERP now requires a <code>CostCenter</code> value. The workflow still sends the old
+          format, so the ERP rejected the order. IntegrateIQ stopped before recording the payment or
+          sending the shipment file.
         </p>
         <details>
           <summary>Inspect two sources</summary>
@@ -69,8 +70,8 @@ function Review({
           </p>
         </details>
         <p className="decision">
-          Before replaying the order, confirm what CostCenter means with the ERP owner and test the
-          updated mapping.
+          Retrying the same request would fail again. Confirm which value the ERP expects, update
+          the field mapping and test it before replaying the order.
         </p>
       </section>
     );
@@ -80,10 +81,11 @@ function Review({
       <h2>{scenario === "fulfilled" ? "Delivery checks" : "Recovery review"}</h2>
       {scenario === "fulfilled" ? (
         <>
-          <h3>One order, three confirmed writes</h3>
+          <h3>Two notifications, one order</h3>
           <p>
-            The store sent the event twice. Both requests returned the same execution ID. The worker
-            created one purchase order, one ledger entry and one shipment file.
+            The store sent the same order twice. IntegrateIQ recognized the duplicate and returned
+            the original run ID. The result was one purchase order, one ledger entry and one
+            shipment file.
           </p>
           <button type="button" onClick={() => switchTo("schema")}>
             Inspect the ERP failure
@@ -91,11 +93,13 @@ function Review({
         </>
       ) : (
         <>
-          <h3>{resumed ? "Only the shipment ran again" : "Shipping access denied"}</h3>
+          <h3>
+            {resumed ? "The second upload succeeded" : "The shipping partner denied the upload"}
+          </h3>
           <p>
             {resumed
-              ? "The second upload succeeded after an admin approved it. The worker kept the original purchase order and ledger entry."
-              : "The SFTP server denied access before the worker wrote the file. The purchase order and ledger entry already exist. An admin can approve another upload."}
+              ? "After an admin approved the retry, IntegrateIQ sent the file. Open the timeline to compare the two upload attempts with the single purchase order and ledger entry."
+              : "The purchase order and ledger entry already exist. The shipping server denied access before it received the file, so an admin can approve a retry of the upload alone."}
           </p>
           <button
             className="primary"
@@ -126,8 +130,21 @@ function Demo() {
     <>
       <div className="intro">
         <h1>Order fulfillment demo</h1>
-        <p>Follow an order from payment to shipping. Select a step to inspect its attempts.</p>
-        <small>Read-only recording with synthetic orders and an offline AI diagnosis.</small>
+        <p>
+          This demo shows how IntegrateIQ coordinates four systems after a customer checks out. It
+          verifies the payment, creates a purchase order in the store’s purchasing system (ERP),
+          records the payment in the ledger and sends shipping details to the carrier.
+        </p>
+        <p>
+          Choose a scenario and select a step to see what happened.{" "}
+          <strong>ERP schema change</strong> shows how AI explains a rejected order.{" "}
+          <strong>Shipment recovery</strong> shows how to retry a failed upload without creating a
+          second order.
+        </p>
+        <small>
+          Read-only recording with sample orders and an offline AI diagnosis. No live orders are
+          sent.
+        </small>
       </div>
       <nav className="scenarios" aria-label="Order scenarios">
         {scenarios.map(([key, name]) => (
