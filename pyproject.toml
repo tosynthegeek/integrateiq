@@ -59,7 +59,7 @@ dev = [
 select = ["E", "F", "I", "B", "UP"]
 
 [tool.pyright]
-include = ["src", "tests", "migrations"]
+include = ["src", "tests", "migrations", "simulators", "scripts"]
 typeCheckingMode = "standard"
 venvPath = "."
 venv = ".venv"

@@ -52,6 +52,8 @@ jobs:
           TEST_ERP_SIMULATOR: "1"
           TEST_PAYMENT_SIMULATOR: "1"
           TEST_DASHBOARD: "1"
+      - name: Verify two-tenant delivery with duplicate and throttled requests
+        run: sh scripts/benchmark.sh 4 2 2 50
       - name: Run the optional SQL Server reporting contracts
         if: vars.ACCEPT_SERVICE_BUS_AND_SQL_SERVER_EULAS == 'Y'
         env:
@@ -76,7 +78,7 @@ jobs:
       - run: terraform -chdir=infra init -backend=false -lockfile=readonly
       - run: terraform -chdir=infra validate
       - run: terraform -chdir=infra test
-      - run: bash -n scripts/release.sh && shellcheck scripts/release.sh
+      - run: bash -n scripts/release.sh && shellcheck scripts/release.sh scripts/benchmark.sh scripts/order-demo.sh scripts/release-check.sh
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"

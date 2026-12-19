@@ -32,10 +32,10 @@ def database(settings: Settings, tenant: UUID = NORTH) -> pg.Accounting:
 
 
 async def setup_accounting(
-    client: AsyncClient, settings: Settings
+    client: AsyncClient, settings: Settings, tenant: str = "north"
 ) -> tuple[str, dict[str, Any]]:
-    url, draft = await setup_orders(client, settings)
-    database(settings)
+    url, draft = await setup_orders(client, settings, tenant)
+    database(settings, demo_id(tenant))
     created = await client.post(CONNECTIONS, json=CONFIG.model_dump())
     assert created.status_code == 201, created.text
     assert PASSWORD not in created.text and "ledger_writer" not in created.text
@@ -58,11 +58,11 @@ async def submit(client: AsyncClient, url: str, event: dict[str, Any]) -> str:
     return "/api/v1/executions/" + response.json()["execution_id"]
 
 
-async def stats(order_id: str) -> dict[str, int]:
+async def stats(order_id: str, tenant: UUID = NORTH) -> dict[str, int]:
     async with AsyncClient(base_url=ERP, trust_env=False) as erp:
         response = await erp.get(
             "/stats/" + order_id,
-            headers={"X-Organization-ID": str(NORTH)},
+            headers={"X-Organization-ID": str(tenant)},
         )
         assert response.status_code == 200
         return response.json()
@@ -75,9 +75,9 @@ async def register_logistics(client: AsyncClient) -> str:
 
 
 async def setup_shipping(
-    client: AsyncClient, settings: Settings
+    client: AsyncClient, settings: Settings, tenant: str = "north"
 ) -> tuple[str, dict[str, Any]]:
-    url, draft = await setup_accounting(client, settings)
+    url, draft = await setup_accounting(client, settings, tenant)
     step = json.loads((EXAMPLES / "shipment-step.json").read_text())
     step["connection_id"] = await register_logistics(client)
     draft["definition"]["steps"].append(step)

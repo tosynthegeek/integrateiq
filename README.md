@@ -34,15 +34,16 @@ shows delivery failures and lets admins manage access and redrive eligible messa
 
 ## Run the signed order demo
 
-From the repository root, use Docker Compose and uv to run either scenario.
+From the repository root, use Docker Compose and uv to run any scenario.
 The [image build](#run-with-docker-compose) includes Microsoft's ODBC driver.
 
 ```sh
 sh scripts/order-demo.sh happy
 sh scripts/order-demo.sh sftp-denied
+sh scripts/order-demo.sh erp-schema
 ```
 
-Both commands start the local databases and partner simulators. The demo
+Each command starts the local databases and partner simulators. The demo
 uses the same integration test as CI. It runs FastAPI in process and drives
 the worker one delivery at a time against a disposable PostgreSQL database.
 It seeds North Store, registers the four connections and publishes a webhook
@@ -69,10 +70,71 @@ is present and the operator can review the remaining work. It simulates admin
 approval for `deliver_shipment` alone, resumes the same execution and checks
 that the first three steps and their call counts stay unchanged.
 
+In `erp-schema`, the ERP now requires `CostCenter`, which the published
+SOAP v1 contract cannot express. The test opens an incident and runs the
+offline diagnosis fixture against the [approved guide](examples/contract-guide.json).
+It verifies citations to both the failed attempt and the guide. Proposal
+creation is blocked and no purchase order, ledger entry or shipment appears.
+Recovery requires a compatible contract. For a failure that can be fixed
+with a mapping alone, see [correct a failed mapping](#correct-a-failed-mapping).
+
 The test removes its platform database and temporary copy of the demo SSH
 credentials on exit. The partner containers and their synthetic records remain
-in Compose. Rerun either command for a fresh order. Results appear in the
+in Compose. Rerun any command for a fresh order. Results appear in the
 terminal and are isolated from the dashboard database.
+
+## Local release check
+
+Use a POSIX shell, Docker with Compose v2, uv, Node.js 22 and npm. Run from
+the repository root. Review the [ODBC driver terms](#run-with-docker-compose)
+before building. If you already have partner simulators running from an older
+checkout, restart them to reload the mounted Python sources before testing.
+
+```sh
+sh scripts/release-check.sh
+```
+
+This installs locked dependencies, runs format and type checks, tests and
+builds the frontend, installs the Chromium headless shell, starts the local
+partners and runs pytest including both browser suites. It also evaluates
+diagnosis using offline fixtures. On Linux install Playwright's system
+dependencies if needed (see [browser checks](#frontend-and-browser-checks)).
+The [two-tenant benchmark](benchmarks/README.md) runs separately.
+
+For all five workflows, review the [two additional Microsoft licenses](#test-both-adapters-locally).
+If you accept both, use `ACCEPT_EULA=Y sh scripts/release-check.sh` to include
+SQL Server reporting and the Service Bus emulator. The check leaves the
+Compose partners running. It does not deploy to Azure.
+
+| Workflow | Focused check after local setup |
+| --- | --- |
+| Signed webhook through payment, ERP, ledger and shipping | `sh scripts/order-demo.sh happy` |
+| Manual REST payment check and SOAP order | `TEST_ERP_SIMULATOR=1 uv run --locked pytest -q tests/integration/test_orders.py -k create_and_explicit_lookup` |
+| REST customer changes into PostgreSQL | `TEST_IMPORTS=1 uv run --locked pytest -q tests/integration/test_imports.py -k tied_cursor_snapshot` |
+| SFTP shipment CSV into PostgreSQL | `TEST_IMPORTS=1 uv run --locked pytest -q tests/integration/test_imports.py -k shipment_ties` |
+| PostgreSQL customers into SQL Server and report reconciliation | `ACCEPT_EULA=Y sh tests/sqlserver/run.sh` |
+
+To check an approved correction that reuses a successful payment read, run
+`TEST_ERP_SIMULATOR=1 uv run --locked pytest -q tests/integration/test_orders.py -k corrected_version`.
+The [Azure runbook](infra/README.md) covers separate deployment and recovery checks.
+
+## Reset synthetic orders
+
+Wait for local demos and benchmarks to finish. Leave the partner containers
+running. Preview counts before deleting anything.
+
+```sh
+uv run --locked python scripts/reset-demo.py
+```
+
+To apply the reset, run `uv run --locked python scripts/reset-demo.py --apply`.
+This deletes matching ERP request records, ledger rows,
+shipment CSVs and hold markers for North and South in local Compose.
+Reserve `BENCH-` followed by 32 lowercase hex digits and `PO-d3a0`,
+`HOLD-d3a0` or `SCHEMA-d3a0` followed by 28 lowercase hex digits for these
+tests. Any matching orders in those two demo tenants are in scope. The reset
+leaves the platform database, SSH keys and volumes intact. Each store is
+cleaned independently. If interrupted, preview again and repeat as needed.
 
 ## Run with Docker Compose
 
@@ -505,8 +567,9 @@ This simulator stays local. The Azure profile authenticates the separate platfor
 ## Deliver a shipment over SFTP
 
 Start with the [accounting walkthrough](#record-an-order-in-external-postgresql).
-The local simulator generates Ed25519 keys for North Store on first boot.
-It keeps its private host key and shipment directory in `sftp_data`.
+The local simulator generates separate Ed25519 client keys for North Store
+and South Store on first boot. It keeps a shared private host key and a
+separate shipment directory for each tenant in `sftp_data`.
 The API and worker mount the separate `sftp_keys` volume read-only.
 
 ```sh

@@ -31,9 +31,9 @@ def fixture() -> dict[str, Any]:
 
 
 async def setup_draft(
-    client: AsyncClient, *, name: str = "Order check"
+    client: AsyncClient, *, name: str = "Order check", tenant: str = "north"
 ) -> tuple[str, dict[str, Any]]:
-    client.headers.update(headers())
+    client.headers.update(headers("tay" if tenant == "south" else "alex", tenant))
     connection = await client.post(
         CONNECTIONS,
         json={"name": "Payments", "base_url": "http://127.0.0.1:18080"},
@@ -48,10 +48,12 @@ async def setup_draft(
 
 
 async def setup_orders(
-    client: AsyncClient, settings: Settings
+    client: AsyncClient, settings: Settings, tenant: str = "north"
 ) -> tuple[str, dict[str, Any]]:
     settings.soap_allowed_origins = [ERP]
-    url, payment = await setup_draft(client, name="Create purchase order")
+    url, payment = await setup_draft(
+        client, name="Create purchase order", tenant=tenant
+    )
     draft = json.loads((EXAMPLES / "order-workflow.json").read_text())
     connection = await client.post(
         CONNECTIONS, json={"name": "Orders", "protocol": "soap", "base_url": ERP}

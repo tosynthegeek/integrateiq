@@ -1,0 +1,134 @@
+[
+  {
+    "events": 20,
+    "workers": 1,
+    "concurrency": 4,
+    "duplicate_posts": 4,
+    "retries": 4,
+    "elapsed_s": 19.47,
+    "orders_per_second": 1.027,
+    "ack_ms": {
+      "p50": 96.6,
+      "p95": 275.7,
+      "p99": 279.4
+    },
+    "completion_ms": {
+      "p50": 16201.9,
+      "p95": 18972.4,
+      "p99": 19085.1
+    },
+    "queue_to_attempt_ms": {
+      "p50": 4097.3,
+      "p95": 4499.8,
+      "p99": 4694.1
+    },
+    "retry_recovery_ms": {
+      "p50": 5920.4,
+      "p95": 6131.3,
+      "p99": 6131.3
+    },
+    "tenant_completion_ms": {
+      "north": {
+        "p50": 15591.1,
+        "p95": 19085.1,
+        "p99": 19085.1
+      },
+      "south": {
+        "p50": 16201.9,
+        "p95": 18972.4,
+        "p99": 18972.4
+      }
+    },
+    "peak_process_mib": 192.1,
+    "verified_effects": 60,
+    "extra_writes": 0
+  },
+  {
+    "events": 20,
+    "workers": 4,
+    "concurrency": 4,
+    "duplicate_posts": 4,
+    "retries": 4,
+    "elapsed_s": 8.99,
+    "orders_per_second": 2.225,
+    "ack_ms": {
+      "p50": 109.3,
+      "p95": 277.9,
+      "p99": 281.5
+    },
+    "completion_ms": {
+      "p50": 7181.4,
+      "p95": 8698.3,
+      "p99": 8924.2
+    },
+    "queue_to_attempt_ms": {
+      "p50": 1610.6,
+      "p95": 1996.0,
+      "p99": 2127.1
+    },
+    "retry_recovery_ms": {
+      "p50": 3635.7,
+      "p95": 3772.3,
+      "p99": 3772.3
+    },
+    "tenant_completion_ms": {
+      "north": {
+        "p50": 6764.7,
+        "p95": 8698.3,
+        "p99": 8698.3
+      },
+      "south": {
+        "p50": 7330.3,
+        "p95": 8924.2,
+        "p99": 8924.2
+      }
+    },
+    "peak_process_mib": 192.3,
+    "verified_effects": 60,
+    "extra_writes": 0
+  },
+  {
+    "events": 100,
+    "workers": 4,
+    "concurrency": 4,
+    "duplicate_posts": 20,
+    "retries": 20,
+    "elapsed_s": 44.19,
+    "orders_per_second": 2.263,
+    "ack_ms": {
+      "p50": 128.3,
+      "p95": 218.9,
+      "p99": 293.3
+    },
+    "completion_ms": {
+      "p50": 34975.9,
+      "p95": 41509.4,
+      "p99": 41709.2
+    },
+    "queue_to_attempt_ms": {
+      "p50": 9031.0,
+      "p95": 9345.6,
+      "p99": 9482.3
+    },
+    "retry_recovery_ms": {
+      "p50": 11212.9,
+      "p95": 11418.3,
+      "p99": 11426.4
+    },
+    "tenant_completion_ms": {
+      "north": {
+        "p50": 34450.8,
+        "p95": 41195.4,
+        "p99": 41559.9
+      },
+      "south": {
+        "p50": 35223.4,
+        "p95": 41520.1,
+        "p99": 41744.1
+      }
+    },
+    "peak_process_mib": 198.8,
+    "verified_effects": 300,
+    "extra_writes": 0
+  }
+]

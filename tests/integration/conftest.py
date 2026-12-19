@@ -1,6 +1,8 @@
 import asyncio
+import subprocess
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import asyncpg
@@ -46,6 +48,25 @@ from integrateiq.modules.incidents.proposals import Proposal
 
 # Never take the test database host or name from the developer's environment.
 LOCAL_SERVER = "integrateiq:localdev@127.0.0.1:55432"
+
+
+@pytest.fixture(scope="module")
+def simulator_keys() -> Iterator[Path]:
+    """Use temporary copies of the local simulator credentials and host pin."""
+    with TemporaryDirectory() as directory:
+        for tenant in ("north", "south"):
+            subprocess.run(
+                [
+                    "docker",
+                    "compose",
+                    "cp",
+                    f"logistics-sftp:/app/.local/sftp-keys/{demo_id(tenant)}",
+                    directory,
+                ],
+                check=True,
+                timeout=60,
+            )
+        yield Path(directory)
 
 
 async def administer(statement: str) -> None:

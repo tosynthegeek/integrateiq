@@ -3,8 +3,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 case "${1:-happy}" in
-    happy|sftp-denied) scenario=${1:-happy} ;;
-    *) echo "Usage: sh scripts/order-demo.sh [happy|sftp-denied]" >&2; exit 2 ;;
+    happy|sftp-denied|erp-schema) scenario=${1:-happy} ;;
+    *) echo "Usage: sh scripts/order-demo.sh [happy|sftp-denied|erp-schema]" >&2; exit 2 ;;
 esac
 docker compose up -d --build --wait --wait-timeout 90 \
     postgres payment-rest erp-soap external-postgres logistics-sftp

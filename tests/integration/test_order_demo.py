@@ -4,11 +4,8 @@ import hmac
 import json
 import os
 import secrets
-import subprocess
 import time
-from collections.abc import Iterator
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -23,6 +20,7 @@ from workflow_helpers import EXAMPLES, FIRST, Sessions, headers, save
 from integrateiq.connectors import postgres as pg
 from integrateiq.connectors import rest, sftp, shipments
 from integrateiq.core.config import Settings, WebhookEndpoint
+from integrateiq.modules.assistant import queue
 from integrateiq.modules.executions.models import StepExecution
 
 pytestmark = [
@@ -38,24 +36,6 @@ STEPS = [
     "record_accounting",
     "deliver_shipment",
 ]
-
-
-@pytest.fixture(scope="module")
-def keys() -> Iterator[Path]:
-    # The demo exercises the Compose host pin, never the developer's SSH config.
-    with TemporaryDirectory() as directory:
-        subprocess.run(
-            [
-                "docker",
-                "compose",
-                "cp",
-                f"logistics-sftp:/app/.local/sftp-keys/{NORTH}",
-                directory,
-            ],
-            check=True,
-            timeout=20,
-        )
-        yield Path(directory)
 
 
 async def publish(
@@ -145,19 +125,69 @@ async def resume_shipment(
     )
 
 
-@pytest.mark.parametrize("scenario", ["happy", "sftp-denied"])
+async def diagnose_schema(
+    client: AsyncClient,
+    sessions: Sessions,
+    settings: Settings,
+    order_id: str,
+    history: dict[str, Any],
+) -> None:
+    assert (
+        history["status"] == "failed"
+        and history["failure_code"] == "soap_contract_mismatch"
+    )
+    assert [s["status"] for s in history["steps"]] == ["succeeded", "failed"]
+    [incident] = (await client.get("/api/v1/incidents")).json()
+    assert incident["code"] == "soap_contract_mismatch"
+    docs = json.loads((EXAMPLES / "contract-guide.json").read_text())
+    reference = await client.post("/api/v1/documents", json=docs)
+    assert reference.status_code == 201
+    root = "/api/v1/incidents/" + incident["id"]
+    response = await client.post(root + "/diagnose", json=FIRST, headers=headers("sam"))
+    assert response.status_code == 202
+    assert await queue.process(sessions, settings)
+    report = (await client.get(root + "/diagnosis")).json()
+    assert report["status"] == "complete"
+    result = report["result"]
+    assert result["category"] == "schema_mismatch" and result["requires_approval"]
+    ids = [source["id"] for source in result["citations"]]
+    assert f"doc:{reference.json()['id']}:1:1" in ids
+    assert any(key.startswith("attempt:") for key in ids)
+    assert order_id not in str(result)
+    body = {
+        "incident_id": incident["id"],
+        "occurrence": 1,
+        "diagnosis_id": report["id"],
+        **FIRST,
+    }
+    assert (await client.post("/api/v1/proposals", json=body)).status_code == 409
+    assert await stats(order_id) == {"creates": 1, "orders": 0, "lookups": 0}
+    assert await database(settings).lookup(pg.LedgerKey(order_id=order_id)) is None
+    logistics = sftp.Logistics(LOGISTICS, NORTH, settings)
+    assert await logistics.download(shipments.Key(order_id=order_id)) is None
+    print("ERP rejected the contract. No order, ledger row or shipment was created.")
+    print("Fixture hypothesis ·", result["hypothesis"])
+    print("Review ·", result["proposed_action"]["description"])
+    print("Sources ·", ", ".join(ids))
+    print("Recovery blocked. The pinned v1 contract cannot send CostCenter.")
+
+
+@pytest.mark.parametrize("scenario", ["happy", "sftp-denied", "erp-schema"])
 async def test_signed_order(
     client: AsyncClient,
     sessions: Sessions,
     app_settings: Settings,
-    keys: Path,
+    simulator_keys: Path,
     scenario: str,
 ) -> None:
     app_settings.sftp_host = "127.0.0.1"
-    app_settings.local_sftp_keys = keys
+    app_settings.local_sftp_keys = simulator_keys
     logistics = sftp.Logistics(LOGISTICS, NORTH, app_settings)
     denied = scenario == "sftp-denied"
-    order_id = ("HOLD-" if denied else "PO-") + uuid4().hex
+    if scenario == "erp-schema":
+        app_settings.ai_backend = "fixture"
+    prefix = {"happy": "PO-", "sftp-denied": "HOLD-", "erp-schema": "SCHEMA-"}[scenario]
+    order_id = prefix + "d3a0" + uuid4().hex[4:]
     event = json.loads((EXAMPLES / "order-completed.json").read_text())
     event["id"] = "evt-" + order_id
     event["data"]["order_id"] = order_id
@@ -166,6 +196,12 @@ async def test_signed_order(
     run = await submit_signed(client, endpoint, registration.secret, event)
     history = (await client.get(run)).json()
     assert history["status"] == "pending" and history["steps"] == []
+    if scenario == "erp-schema":
+        await tick(sessions, app_settings, 2)
+        await diagnose_schema(
+            client, sessions, app_settings, order_id, (await client.get(run)).json()
+        )
+        return
     key = shipments.Key(order_id=order_id)
     ledger = database(app_settings)
     lookup = pg.LedgerKey(order_id=order_id)
